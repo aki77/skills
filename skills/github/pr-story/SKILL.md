@@ -64,7 +64,7 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 4. **`prep_txt` と `previous_story`（`null` でなければ）を Read する。** `prep.txt` が長ければ Read の `offset` / `limit` で分割し、**最後まで読む**。途中で止めると、読んでいない hunk を割り当てられない。
 5. **PR 本文・コミット・リンクされた issue・周辺コードを調べる。** 本文とコミットは `prep.txt` にある。issue は `gh issue view`（URL をそのまま渡すか `-R <owner>/<repo>` を付ける。素の番号は cwd のリポジトリに解決される）、PR の補足は `gh pr view`。周辺コードは Grep / Glob / Read で調べる。
 6. **`references/authoring-guide.md` を Read し、従って `story_json` のパスへ `story.json` を Write する。** 書き方の規則と形式はそこが一次文書である。
-7. **`<script> validate --dir <dir>`** を実行する。失敗したら出力の `errors` を読んで `story.json` を直し、**1 回だけ**再実行する。それでも失敗したら、`errors` を報告して止まる。
+7. **`<script> validate --dir <dir>`** を実行する。失敗したら出力の `errors` を読んで `story.json` を直し、**1 回だけ**再実行する。それでも失敗したら、`errors` を報告して止まる。この回数は失敗の後の直しだけを数え、成功の後に内容を改めて `validate` からやり直すのは数えない。
 8. **`<script> render --dir <dir>`** を実行する。
 9. `--dry-run` なら、ここで止めて `story_html` のパスを報告する。
 10. **`<script> publish --dir <dir>`** を実行する。
@@ -90,7 +90,7 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 
 - `dir`: 作業ディレクトリ（`os.tmpdir()` 配下）。以降のサブコマンドの `--dir` に渡す。
 - `prep_txt`: Claude が読む素材。節構成は `references/authoring-guide.md` を参照。
-- `previous_story`: 前回の story の JSON のパス。アーティファクトがなければ `null`（アーティファクトの本文から取り出す）。**完全形**（prologue・章・support を含む）と**最小形**（章の `id`・`title`・`hunk_refs` だけ。サイズ超過で隠しデータが削られた場合）がある。どちらでも章構成は読み取れるので、章の `id` と `title` を保って、新規・変更の hunk だけを配置し直す。最小形のときは prologue などを前回から引き継げないので、改めて書く。
+- `previous_story`: 前回の story の JSON のパス。アーティファクトがあればその本文から取り出し、なければ `null`。**完全形**（prologue・章・support を含む）と**最小形**（章の `id`・`title`・`hunk_refs` だけ。サイズ超過で隠しデータが削られた場合）がある。どちらでも章構成は読み取れるので、章の `id` と `title` を保って、新規・変更の hunk だけを配置し直す。最小形のときは prologue などを前回から引き継げないので、改めて書く。
 - `story_json`: Write する先のパス。
 - `counts`: `{hunks, preplaced, files_without_hunks}`。
 
@@ -107,7 +107,7 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 
 `{ok, story_html, bytes, limit, embedded_hunks, link_only_hunks, data, reductions}`
 
-`reductions` に `data_minimal`（隠しデータを最小形に削った）、`link_only`（大きい hunk の埋め込みをやめてリンクだけにした）、`data_omitted`（隠しデータを外した）が入りうる。報告にはこれらを含める。
+`data` は隠しデータの形で、`full`（完全形）、`minimal`（最小形）、`omitted`（なし）のどれか。`reductions` に `data_minimal`（隠しデータを最小形に削った）、`link_only`（大きい hunk の埋め込みをやめてリンクだけにした）、`data_omitted`（隠しデータを外した）が入りうる。報告にはこれらを含める。
 
 ### publish
 
@@ -125,7 +125,7 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 | 3 | `gh` や `git` の失敗（認証、権限、PR が見つからない、diff が取れない、`gh pr-artifact` 拡張がない） | メッセージを報告して止まる。拡張がないときはインストール方法（`gh extension install github/gh-pr-artifact`）を伝える。更新が権限エラーのときも新規作成に切り替えない（重複を避けるため） |
 
 - **validate の失敗（1）**: 手順 7 のとおり、1 回だけ直して再実行する。それでも失敗なら報告して止まる。ファイル単位の story へのフォールバックはしない。
-- **render のサイズ超過（1、`error: too_large`）**: 縮小しても上限を超えている。`chars` と `limit` を報告して止まる。
+- **render のサイズ超過（1、`error: too_large`）**: 縮小しても上限を超えている。`bytes` と `limit` を報告して止まる。
 - **publish の `error: head_moved`（1）**: `prep` の後に PR の head が動いている。古い story を公開しないよう止まっているので、最初（`check`）から再実行するよう案内する。自動で再実行しない。
 - **`node` が見つからない、または 18 未満**: 報告して止まる。代わりの実装や手動での投稿はしない。
 
