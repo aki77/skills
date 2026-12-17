@@ -37,7 +37,7 @@ export function validStory() {
       overview: '複数のファイルを変更する。',
       key_changes: ['multi.rb を変更'],
       risks: ['削除ファイルの参照元'],
-      diagram: '',
+      diagram: { direction: 'LR', nodes: [{ id: 'a', label: '入力' }, { id: 'b', label: '出力' }], edges: [{ from: 'a', to: 'b', label: '変換' }] },
       motivation: { problem: '課題', approach: '手段', rationale: '記載なし' },
       impact: ['呼び出し元 A'],
       glossary: [{ term: 'hunk', description: '差分の塊' }],
@@ -52,7 +52,7 @@ export function validStory() {
           { file_path: 'app/multi.rb', old_start: 47 },
           { file_path: 'app/new.rb', old_start: 0 },
         ],
-        diagram: '',
+        diagram: null,
       },
       {
         id: 'ch2',

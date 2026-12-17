@@ -10,10 +10,10 @@
 - **hunk は `(file_path, old_start)` だけで参照する。** 値は `prep.txt` の hunk 見出し（`--- (<file_path>, <old_start>) [status]` の形）にあるものを使う。全 hunk を章か `support` に**ちょうど 1 回**入れる。
 - **「なぜ」は PR 本文、コミット本文、リンクされた issue を根拠にする。** どこにも書かれていなければ捏造せず「記載なし」と書く。
 - **「影響範囲」は周辺コードを Grep で調べて書く。** 確認できた範囲だけを書き、読めなかった範囲は推測で埋めない（書かない）。
-- **前回の story（`previous-story.json`）があれば章構成を保つ。** 章の `id` と `title` を維持し、新規・変更の hunk だけを配置し直す。消えた hunk の参照は取り除く。
-- **`diagram` は mermaid。** 構造の理解に役立つ場合だけ書く。要らなければ空文字にする。flowchart / graph ではノードのラベルを `A["..."]`、エッジラベルを `-->|"..."|` のように**必ず引用符で囲む**（`/` `:` `(` `=` などを含むラベルは mermaid の字句エラーになる）。`[/` `[\` `[(` などの形状記号は使わない。ラベル内の `"` は使わず言い換える。
+- **前回の story（`previous-story.json`）があれば章構成を保つ。** 章の `id` と `title` を維持し、`[前回なし]` の hunk を配置して、REMOVED の hunk を取り除く。`[前回から変更]` か `[前回なし]` の hunk を含む章と、hunk が減った章は `summary` を書き直す。収まらない話題には、使われていない `id` で章を足してよい。別の章は番号ではなくタイトルで呼ぶ。`counts.previous` が `null` なら全 hunk の本文を読み直す。詳しくは SKILL.md の「各サブコマンドの出力の読み方」の prep を参照。
+- **`diagram` は構造化 JSON。** 構造の理解に役立つ場合だけ書き、要らなければ `null`（または省略）にする。形式は下の「diagram の書き方」を参照。mermaid の文字列は受け付けない。
 - **出力言語は日本語。**
-- **`@name` や `<!--` を散文に書く必要がなければ避ける。** `@` は無害化され、`<!--` と `-->` はエスケープされるので、書いても壊れはしないが読みにくくなる。
+- **散文で整形されるのはインラインコード（`` `x` ``）とファイルパスだけ。** パスは自動でリンクになる。それ以外の Markdown（箇条書き、太字、リンクなど）は文字のまま表示されるので書かない。`@name` や `<!--` は HTML エスケープされるので、避ける必要はない。
 
 ## story.json の形式
 
@@ -24,14 +24,14 @@
     "overview": "1〜3文",
     "key_changes": ["主な変更点"],
     "risks": ["注意して見る点"],
-    "diagram": "",
+    "diagram": null,
     "motivation": {"problem": "課題", "approach": "手段", "rationale": "なぜその手段か"},
     "impact": ["波及する呼び出し元、画面、データ"],
     "glossary": [{"term": "用語", "description": "説明"}]
   },
   "chapters": [
     {"id": "ch1", "title": "48文字以内", "summary": "この章で何が変わったか",
-     "hunk_refs": [{"file_path": "app/models/user.rb", "old_start": 42}], "diagram": ""}
+     "hunk_refs": [{"file_path": "app/models/user.rb", "old_start": 42}], "diagram": null}
   ],
   "support": [
     {"hunk_refs": [{"file_path": "Gemfile.lock", "old_start": 120}], "reason": "理由"}
@@ -49,7 +49,7 @@
 | `motivation` | 必須。`problem`、`approach`、`rationale` の 3 つとも空でない文字列。根拠がなければ「記載なし」 |
 | `impact` | 任意。文字列の配列 |
 | `glossary` | 任意。`{term, description}` の配列。6 件以上は先頭 5 件に切り詰めて警告 |
-| `diagram` | 任意。文字列。flowchart / graph は引用符なしのラベルに文字・数字・空白・`_ . , -` 以外が入っていると失敗（`unsafe_diagram`） |
+| `diagram` | 任意。`null` か、`{direction, nodes, edges}` のオブジェクト。規則は「diagram の書き方」を参照（違反は `invalid_diagram`） |
 | chapter `id` | `[A-Za-z0-9_-]+` で一意。`overview` と `support` は予約語で使えない |
 | chapter `title` | 必須。48 文字を超えると切り詰められる |
 | chapter `summary` | 任意だが、何が変わったかを書く |
@@ -58,9 +58,36 @@
 | 未配置の hunk | `support` に自動補填（理由は「未分類」）。配置率 50% 未満は失敗 |
 | 空の章 | 警告（失敗ではない） |
 
+## diagram の書き方
+
+`prologue.diagram` と `chapters[].diagram` は、`null`（または省略、空文字列）か次の形のオブジェクト。スクリプトがインライン SVG に描画する。
+
+```json
+{"direction": "LR",
+ "nodes": [{"id": "a", "label": "リクエスト"}, {"id": "b", "label": "検証"}],
+ "edges": [{"from": "a", "to": "b", "label": ""}]}
+```
+
+| 項目 | 規則 |
+|---|---|
+| `direction` | 必須。`"TB"`（上から下）か `"LR"`（左から右） |
+| `nodes` | 1〜12 個 |
+| `nodes[].id` | `[A-Za-z0-9_-]+`。図の中で一意 |
+| `nodes[].label` | 空でない文字列、40 文字以内 |
+| `edges[].from` / `to` | 存在するノードの `id` |
+| `edges[].label` | 任意、20 文字以内 |
+
+書くときの指針:
+
+- ラベルは短くする。長いラベルは 2 行に折り返され、それでも収まらなければ省略記号で切られる。
+- ノードは 7 個以内にとどめる。同じ段に多くのノードが並ぶと、図全体が縮小されて読みにくくなる。
+- 向きは、横に並ぶ段の数で選ぶ。`LR` は段が増えるほど横に伸び、ページ幅に合わせて縮むので、4 段を超えると文字がスマホで読めない大きさになる。5 段以上の流れ（長いパイプラインなど）は `TB` にする。
+- `LR` では、最も長いエッジのラベルの幅がすべての段の間隔になる。エッジのラベルは短くするか空にする。
+- 構造の理解に役立たない図は書かない。
+
 ## prologue の拡張フィールド
 
-`motivation`、`impact`、`glossary` は、他の PR 解説（初見の読み手向けの図解）にある「なぜ」「影響範囲」「用語集」を 1 コメントで読めるようにするための拡張である。
+`motivation`、`impact`、`glossary` は、他の PR 解説（初見の読み手向けの図解）にある「なぜ」「影響範囲」「用語集」を 1 ページで読めるようにするための拡張である。
 
 ### motivation（必須）
 
@@ -88,16 +115,17 @@
 
 | 節 | 内容 | story.json での扱い |
 |---|---|---|
-| `=== PR ===` | URL、タイトル、base と head、hunk 数（うち配置済み） | 参照のみ |
+| `=== PR ===` | URL、タイトル、base と head、hunk 数（うち配置済み）、前回との比較（`前回との比較: 変更 N / 新規 N / 削除 N / 同じ N`。比べられないときは `前回との比較: なし`） | 参照のみ |
 | `=== BODY ===` | PR 本文 | 「なぜ」の根拠 |
 | `=== COMMITS ===` | コミットの先頭 7 桁、見出し、本文（字下げ） | 「なぜ」の根拠 |
 | `=== FILES WITHOUT HUNKS ===` | 純リネーム、バイナリ、モード変更のみなど、hunk のないファイル | **書かない。** 補助的な変更欄にファイル単位のリンクで自動的に載る |
 | `=== PREPLACED ===` | ロックファイルの hunk（ID のみで本文は省略） | **書かない。** `support` に配置済み。書いた場合は参照が取り除かれて警告になる |
-| `=== HUNKS ===` | 配置する対象の hunk。見出し、`@@` ヘッダー、本文 | 全部を章か `support` に 1 回ずつ入れる |
+| `=== REMOVED SINCE PREVIOUS ===` | 前回の story にあって今回の diff にない hunk の ID（前回と比べられ、該当があるときだけ） | **書かない。** 前回の story から引き継いだ章・`support` に残っていれば取り除く |
+| `=== HUNKS ===` | 配置する対象の hunk。見出し、`@@` ヘッダー、本文。前回と比べられるときは、見出しの末尾に `[前回から変更]`（同じ位置で中身が変わった）か `[前回なし]`（前回なかった）が付く。印がなければ前回と同じ | 全部を章か `support` に 1 回ずつ入れる。印の付いた hunk を含む章は説明を書き直す |
 
 `=== PREPLACED ===` と `=== FILES WITHOUT HUNKS ===` の hunk・ファイルは story.json に書かない。`=== HUNKS ===` にはこれらを除いた hunk だけが載っている。
 
-hunk 見出しの `[status]` は変更の種別（修正、新規、削除など）で、参照には使わない。参照に使うのは見出しの `file_path` と `old_start` だけである。
+hunk 見出しの `[status]` は変更の種別（修正、新規、削除など）で、参照には使わない。後ろに付く `[前回から変更]` / `[前回なし]` の印も参照には使わない。参照に使うのは見出しの `file_path` と `old_start` だけである。
 
 `support` に自分で入れるのは、機械的な変更（自動生成物、一括リネーム、フォーマットだけの変更など）である。ロックファイルは最初から配置済みなので、それ以外で判断する。理由（`reason`）は 1 行で書く。
 
@@ -119,7 +147,7 @@ hunk 見出しの `[status]` は変更の種別（修正、新規、削除など
 | `duplicate_chapter_id` | 章の `id` が重複 | 一意な ID に変える |
 | `invalid_ref` | `hunk_refs` の要素が `{file_path, old_start}` でない、`hunk_refs` が配列でない | `old_start` は 0 以上の整数にする |
 | `invalid_support` | `support` が配列でない、または要素がオブジェクトでない | 形を直す |
-| `unsafe_diagram` | 図（`prologue.diagram` または章の `diagram`）の引用符なしラベルに、mermaid の記号（`/` `:` `(` `=` や `[/` などの形状記号）が入っている | `path` の図の、`labels` に列挙されたラベルを `A["..."]`、`-->|"..."|` のように引用符で囲む。形状記号は使わない |
+| `invalid_diagram` | 図（`prologue.diagram` または章の `diagram`）が規則に反している。mermaid の文字列、`direction` の誤り、ノード数、ID の重複、ラベルの長さ、存在しないノードを指すエッジなど | `path` の箇所を、下の「diagram の書き方」の規則に合わせる。mermaid の文字列は JSON に書き直す |
 | `unknown_refs` | `prep.txt` にない `(file_path, old_start)` を参照している | `refs` に列挙された参照を、`prep.txt` の hunk 見出しの値に合わせる。パスの打ち間違いと、`old_start` に新側の行番号を書いていないかを確認する |
 | `duplicate_refs` | 同じ hunk を複数の箇所に配置している | `refs` の各 `locations` のうち 1 か所だけに残す |
 | `below_floor` | 配置した hunk が半分に満たない | `refs` に列挙された未配置の hunk を章か `support` に入れる。大半が漏れているので、`prep.txt` を最後まで読めているかも確認する |

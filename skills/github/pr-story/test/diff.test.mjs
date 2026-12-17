@@ -5,6 +5,8 @@ import {
   decodeDiff,
   fingerprint,
   hunkAnchor,
+  hunkDigest,
+  hunkDigests,
   hunkIdString,
   isLockfile,
   parseDiff,
@@ -107,4 +109,19 @@ test('アンカーはパスの SHA-256 で、削除のみの hunk は L', () => 
   assert.equal(hunkAnchor(added), `${pathAnchor('app/new.rb')}R1`);
   const deleted = hunks.find((h) => h.file_path === 'lib/old.rb');
   assert.equal(hunkAnchor(deleted), `${pathAnchor('lib/old.rb')}L1`);
+});
+
+test('hunkDigest は @@ ヘッダーと本文だけで決まる 12 桁の 16 進数', () => {
+  const [a, b] = basic().hunks.filter((h) => h.file_path === 'app/multi.rb');
+  assert.match(hunkDigest(a), /^[0-9a-f]{12}$/);
+  assert.equal(hunkDigest(a), hunkDigest({ ...a }));
+  assert.equal(hunkDigest(a), hunkDigest(buildIndex(parseDiff(fixture('basic.diff'))).hunks.find((h) => h.file_path === 'app/multi.rb')));
+  // 位置（ID）が違っても中身が同じなら同じ。中身が変われば変わる
+  assert.equal(hunkDigest({ ...a, file_path: 'x.rb', old_start: 99 }), hunkDigest(a));
+  assert.notEqual(hunkDigest(a), hunkDigest(b));
+  assert.notEqual(hunkDigest(a), hunkDigest({ ...a, body: a.body.replace('line five', 'line 5!') }));
+  assert.notEqual(hunkDigest(a), hunkDigest({ ...a, header: a.header + ' x' }));
+  const all = hunkDigests(basic().hunks);
+  assert.equal(all['(app/multi.rb, 2)'], hunkDigest(a));
+  assert.equal(Object.keys(all).length, basic().hunks.length);
 });

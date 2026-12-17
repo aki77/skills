@@ -1,14 +1,14 @@
 import { blobUrl, fileUrl } from './diff.mjs';
+import { escapeHtml } from './escape.mjs';
 
 // 素のテキスト中のパス形トークン。`/` を 1 つ以上含む ASCII のトークンで、
-// 直前が [\w./:@-] のもの（URL の一部やパスの途中）は拾わない。
-// render の breakMentions が @ の後に入れるゼロ幅スペース（​）の後も、@scope/pkg の途中なので拾わない。
-// （リンク化は無害化後のテキストに対して走るため、ここで ​ を除外する必要がある）
-const PLAIN_PATH_RE = /(?<![\w./:@​-])[\w.-]+(?:\/[\w.-]+)+/g;
+// 直前が [\w./:@-] のもの（URL の一部やパスの途中、@scope/pkg）は拾わない
+const PLAIN_PATH_RE = /(?<![\w./:@-])[\w.-]+(?:\/[\w.-]+)+/g;
 // 末尾が `.拡張子`（英字を 1 文字以上含む）であること
 const PATH_EXT_RE = /\.[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*$/;
-// 飛ばす区間（既存の Markdown リンク、URL）と、中身を判定するインラインコード
-const SEGMENT_RE = /(!?\[[^\]\n]*\]\([^)\n]*\))|(https?:\/\/[^\s<>]+)|(`+)([^`]|[^`][\s\S]*?[^`])\3(?!`)/g;
+// 飛ばす区間（URL）と、中身を判定するインラインコード。
+// Markdown は解釈しないので、[x](y) 形式の Markdown リンクも素のテキストとして扱う
+const SEGMENT_RE = /(https?:\/\/[^\s<>"']+)|(`+)([^`]|[^`][\s\S]*?[^`])\2(?!`)/g;
 
 function isPathLike(s) {
   return s.includes('/') && !s.startsWith('/') && !s.includes('://') && PATH_EXT_RE.test(s);
@@ -19,33 +19,49 @@ function isCodePath(s) {
   return /^[^\s`]+$/.test(s) && isPathLike(s);
 }
 
-// 1 行の中のパス候補を走査する。linkPaths と findPaths が同じ規則で判定するよう、走査はここだけに置く。
-// visit(path, text) は置き換え後の文字列を返す。text はパスを含む元の文字列
-// （素のテキストならパス自体、インラインコードならバッククォート込みの全体）
-function scanLine(line, visit) {
-  const plain = (text) =>
-    text.replace(PLAIN_PATH_RE, (token) => {
+const identity = (s) => s;
+
+// 1 行（エスケープ前の素の文字列）の中のパス候補とインラインコードを走査する。
+// linkPathsHtml と findPaths が同じ規則で判定するよう、走査はここだけに置く。
+// - text(s): パスでもコードでもない区間（URL を含む）
+// - path(path, code): パス。code はインラインコードならその中身、素のテキストなら null
+// - code(content): パスでないインラインコードの中身
+function scanLine(line, { text = identity, path = identity, code = (c, raw) => raw } = {}) {
+  const plain = (s) => {
+    let out = '';
+    let last = 0;
+    for (const m of s.matchAll(PLAIN_PATH_RE)) {
       // 文末の「.」などは拡張子に含めない
-      const path = token.replace(/\.+$/, '');
-      return isPathLike(path) ? visit(path, path) + token.slice(path.length) : token;
-    });
+      const p = m[0].replace(/\.+$/, '');
+      if (!isPathLike(p)) continue;
+      out += text(s.slice(last, m.index)) + path(p, null);
+      last = m.index + p.length;
+    }
+    return out + text(s.slice(last));
+  };
   let out = '';
   let last = 0;
   for (const m of line.matchAll(SEGMENT_RE)) {
     out += plain(line.slice(last, m.index));
     last = m.index + m[0].length;
-    const code = m[4];
-    out += code !== undefined && isCodePath(code) ? visit(code, m[0]) : m[0];
+    const content = m[3];
+    if (content === undefined) out += text(m[0]);
+    else out += isCodePath(content) ? path(content, content) : code(content, m[0]);
   }
   return out + plain(line.slice(last));
 }
 
-// 1 行の中のパスを Markdown リンクにする。既存のリンクと URL は触らない。
-// urlFor(path) が null を返したパスは元の文字列のまま残す
-export function linkPaths(line, urlFor) {
-  return scanLine(line, (path, text) => {
-    const url = urlFor(path);
-    return url ? `[${text}](${url})` : text;
+// 1 行の素の文字列を HTML にする。全体をエスケープし、インラインコードを <code>、
+// パスを <a> にする（urlFor(path) が null のパスはリンクにしない）。それ以外の Markdown は解釈しない。
+export function linkPathsHtml(line, urlFor) {
+  return scanLine(line, {
+    text: escapeHtml,
+    path: (p, codeContent) => {
+      const label = codeContent === null ? escapeHtml(p) : `<code>${escapeHtml(codeContent)}</code>`;
+      const url = urlFor ? urlFor(p) : null;
+      return url ? `<a href="${escapeHtml(url)}">${label}</a>` : label;
+    },
+    code: (c) => `<code>${escapeHtml(c)}</code>`,
   });
 }
 
@@ -70,14 +86,15 @@ export function mapProseLines(text, fn) {
 }
 
 // 散文の中でリンク化の対象になるパスを、出現順に重複なく返す（render と同じ規則で判定する）。
-// 無害化（メンション・コメント記号）前の素の文章を走査する。無害化は @ の直後と <!-- / --> だけを変え、
-// パスの検出結果は変わらない（@ の直後は元から対象外）
+// render もエスケープ前の素の文章を同じ scanLine で走査するので、検出結果は一致する
 export function findPaths(text) {
   const found = new Set();
   mapProseLines(text, (line) =>
-    scanLine(line, (path, t) => {
-      found.add(path);
-      return t;
+    scanLine(line, {
+      path: (p) => {
+        found.add(p);
+        return p;
+      },
     }),
   );
   return [...found];
