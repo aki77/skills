@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { CommandError, createGitHub, findStoryArtifact, parsePrSpec, parsePublishOutput } from '../scripts/lib/github.mjs';
 import { dataLine, markerLine } from '../scripts/lib/render.mjs';
 import { run } from '../scripts/pr-story.mjs';
-import { fixture, validStory } from './helpers.mjs';
+import { hunkDigests } from '../scripts/lib/diff.mjs';
+import { fixture, prepFrom, validStory } from './helpers.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/pr-story.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -185,14 +186,56 @@ test('prep は作業ディレクトリに prep.json / prep.txt / previous-story.
   assert.equal(r.json.story_json, join(dir, 'story.json'));
   assert.equal(r.json.previous_story, join(dir, 'previous-story.json'));
   assert.equal(r.json.existing_artifact_url, 'https://github.com/octo/demo/pull/7/artifacts/5');
-  assert.deepEqual(r.json.counts, { hunks: 8, preplaced: 1, files_without_hunks: 3 });
+  // hunk_digests のない前回の story（古いアーティファクト）は比べない
+  assert.deepEqual(r.json.counts, { hunks: 8, preplaced: 1, files_without_hunks: 3, previous: null });
   assert.deepEqual(JSON.parse(readFileSync(r.json.previous_story, 'utf8')), previous);
   const prep = JSON.parse(readFileSync(join(dir, 'prep.json'), 'utf8'));
   assert.equal(prep.head, HEAD);
   assert.equal(prep.diff_source, 'gh');
-  assert.match(readFileSync(r.json.prep_txt, 'utf8'), /=== HUNKS ===/);
+  const text = readFileSync(r.json.prep_txt, 'utf8');
+  assert.match(text, /=== HUNKS ===/);
+  assert.match(text, /\n前回との比較: なし\n/);
+  assert.ok(!text.includes('[前回'));
+  assert.ok(!text.includes('=== REMOVED SINCE PREVIOUS ==='));
   assert.ok(r.calls.some((c) => c.args.join(' ') === `api repos/octo/demo/git/trees/${HEAD}?recursive=1`));
   assert.deepEqual(JSON.parse(readFileSync(join(dir, 'tree.json'), 'utf8')), { truncated: false, paths: ['app/components/x.rb'] });
+});
+
+test('prep は前回の hunk_digests と比べて分類し、previous-story.json には残さない', async () => {
+  const previous = validStory();
+  const digests = hunkDigests(prepFrom('basic.diff').hunks);
+  digests['(app/multi.rb, 47)'] = '000000000000';
+  delete digests['(lib/old.rb, 1)'];
+  digests['(app/gone.rb, 3)'] = 'abcdefabcdef';
+  const body = `${markerLine(HEAD, 'f')}\n本文\n</html>\n${dataLine({ ...previous, hunk_digests: digests })}\n`;
+  const r = await prepared({ artifacts: [artifact('f', { number: 5, body })] });
+  assert.deepEqual(r.json.counts.previous, { changed: 1, new: 1, removed: 1, unchanged: 5 });
+  const saved = JSON.parse(readFileSync(r.json.previous_story, 'utf8'));
+  assert.ok(!('hunk_digests' in saved));
+  assert.deepEqual(saved, previous);
+  const text = readFileSync(r.json.prep_txt, 'utf8');
+  assert.match(text, /\n前回との比較: 変更 1 \/ 新規 1 \/ 削除 1 \/ 同じ 5\n/);
+  assert.match(text, /\n--- \(app\/multi\.rb, 47\) \[modified\] \[前回から変更\]\n/);
+  assert.match(text, /\n--- \(lib\/old\.rb, 1\) \[deleted\] \[前回なし\]\n/);
+  assert.match(text, /=== REMOVED SINCE PREVIOUS ===\n#.*\n--- \(app\/gone\.rb, 3\)\n/);
+  // previous-story.json はそのまま story.json にしても validate を通る
+  writeFileSync(join(r.json.dir, 'story.json'), JSON.stringify(saved));
+  const v = await runCli(['validate', '--dir', r.json.dir], {}, r.tmp);
+  assert.equal(v.code, 0, v.err);
+});
+
+test('render した story.html を前回として prep すると、全 hunk が同じで印が付かない', async () => {
+  const { dir, tmp } = await readyToPublish();
+  const body = readFileSync(join(dir, 'story.html'), 'utf8');
+  const r = await prepared({ artifacts: [artifact('f', { number: 5, body })] });
+  assert.deepEqual(r.json.counts.previous, { changed: 0, new: 0, removed: 0, unchanged: 7 });
+  const saved = JSON.parse(readFileSync(r.json.previous_story, 'utf8'));
+  assert.ok(!('hunk_digests' in saved));
+  assert.deepEqual(saved, JSON.parse(readFileSync(join(dir, 'story.validated.json'), 'utf8')));
+  const text = readFileSync(r.json.prep_txt, 'utf8');
+  assert.match(text, /\n前回との比較: 変更 0 \/ 新規 0 \/ 削除 0 \/ 同じ 7\n/);
+  assert.ok(!/^--- .*\[前回/m.test(text));
+  assert.ok(!text.includes('=== REMOVED SINCE PREVIOUS ==='));
 });
 
 test('trees API が失敗しても prep は成功し、tree.json は空になる', async () => {

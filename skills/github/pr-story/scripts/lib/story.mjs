@@ -1,4 +1,4 @@
-import { NO_HUNK_LABELS, compareIds, hunkIdString, hunkKey, indexHunks } from './diff.mjs';
+import { NO_HUNK_LABELS, compareIds, hunkDigest, hunkIdString, hunkKey, indexHunks } from './diff.mjs';
 import { findPaths, makePathLinker } from './paths.mjs';
 
 export const MAX_TITLE = 48;
@@ -356,8 +356,40 @@ function result(ok, errors, warnings, coverage, story) {
   return { ok, errors, warnings, coverage, story };
 }
 
-// Claude が読むための prep.txt を組み立てる
-export function buildPrepText(prep) {
+const PREVIOUS_MARKS = { changed: '[前回から変更]', new: '[前回なし]' };
+
+// 配置済み（ロックファイル）の hunk の ID 文字列の集合
+function preplacedIds(prep) {
+  return new Set(prep.preplaced.map((r) => hunkIdString(r.file_path, r.old_start)));
+}
+
+// 前回の隠しデータの hunk_digests（readStoryData で整形済み）と現在の hunk を比べる。digests が使えなければ null（推測しない）
+// 配置済み（ロックファイル）の hunk は印も件数も対象外。removed は前回の全 ID のうち今回ないもの
+// （前回の support にロックファイルの参照が残っていることがあるので、ロックファイルも含める）
+// marks は変更・新規の hunk の ID → 印（同じ hunk は載せない）
+export function classifyHunks(prep, digests) {
+  if (!digests) return null;
+  const preplaced = preplacedIds(prep);
+  const marks = new Map();
+  const counts = { changed: 0, new: 0, removed: 0, unchanged: 0 };
+  const currentIds = new Set();
+  for (const h of prep.hunks) {
+    const id = hunkIdString(h.file_path, h.old_start);
+    currentIds.add(id);
+    if (preplaced.has(id)) continue;
+    const s = !Object.hasOwn(digests, id) ? 'new' : digests[id] === hunkDigest(h) ? 'unchanged' : 'changed';
+    counts[s]++;
+    if (s !== 'unchanged') marks.set(id, PREVIOUS_MARKS[s]);
+  }
+  const removed = Object.keys(digests)
+    .filter((id) => !currentIds.has(id))
+    .sort();
+  counts.removed = removed.length;
+  return { marks, removed, counts };
+}
+
+// Claude が読むための prep.txt を組み立てる。previous は classifyHunks の結果（比較できなければ null）
+export function buildPrepText(prep, previous = null) {
   const out = [];
   out.push('=== PR ===');
   out.push(`url: ${prep.url}`);
@@ -365,6 +397,8 @@ export function buildPrepText(prep) {
   out.push(`base: ${prep.base_ref} (${prep.base})`);
   out.push(`head: ${prep.head_ref} (${prep.head})`);
   out.push(`hunks: ${prep.hunks.length}（うち配置済み ${prep.preplaced.length}）`);
+  const c = previous?.counts;
+  out.push(c ? `前回との比較: 変更 ${c.changed} / 新規 ${c.new} / 削除 ${c.removed} / 同じ ${c.unchanged}` : '前回との比較: なし');
   out.push('');
   out.push('=== BODY ===');
   out.push(prep.body && prep.body.trim() ? prep.body.replace(/\r\n/g, '\n').trimEnd() : '（本文なし）');
@@ -392,12 +426,21 @@ export function buildPrepText(prep) {
     for (const r of prep.preplaced) out.push(`--- ${hunkIdString(r.file_path, r.old_start)} [preplaced]`);
     out.push('');
   }
+  if (previous && previous.removed.length > 0) {
+    out.push('=== REMOVED SINCE PREVIOUS ===');
+    out.push('# 前回の story にあって今回の diff にない hunk。previous-story.json の章・support に残っていれば取り除く');
+    for (const id of previous.removed) out.push(`--- ${id}`);
+    out.push('');
+  }
   out.push('=== HUNKS ===');
   out.push('# 各 hunk は見出しの (file_path, old_start) で参照する。全 hunk を章か support にちょうど 1 回入れる');
-  const preplacedKeys = new Set(prep.preplaced.map((r) => hunkKey(r.file_path, r.old_start)));
+  if (previous) out.push('# 見出しの [前回から変更] は前回と同じ位置で中身が変わった hunk、[前回なし] は前回なかった hunk。印のない hunk は前回と同じ');
+  const preplaced = preplacedIds(prep);
   for (const h of prep.hunks) {
-    if (preplacedKeys.has(hunkKey(h.file_path, h.old_start))) continue;
-    out.push(`--- ${hunkIdString(h.file_path, h.old_start)} [${h.status}]`);
+    const id = hunkIdString(h.file_path, h.old_start);
+    if (preplaced.has(id)) continue;
+    const mark = previous?.marks.get(id);
+    out.push(`--- ${id} [${h.status}]${mark ? ` ${mark}` : ''}`);
     out.push(h.header);
     if (h.body) out.push(h.body.replace(/\n$/, ''));
     out.push('');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blobUrl, pathAnchor } from '../scripts/lib/diff.mjs';
+import { blobUrl, hunkDigest, hunkIdString, pathAnchor } from '../scripts/lib/diff.mjs';
 import {
   DEFAULT_LIMITS,
   dataLine,
@@ -37,8 +37,14 @@ test('マーカー行で始まり、隠しデータ行で終わる自己完結�
   const { html, stats } = renderHtml(prep, story);
   assert.ok(html.startsWith(`<!-- pr-story:v1 head=${prep.head} fingerprint=${prep.fingerprint} -->\n<!DOCTYPE html>\n`));
   assert.deepEqual(parseMarker(html), { head: prep.head, fingerprint: prep.fingerprint });
-  assert.deepEqual(extractStoryData(html), story);
-  assert.ok(html.endsWith(`</html>\n${dataLine(story)}\n`));
+  // 隠しデータは story に hunk_digests（全 hunk の ID → 中身のハッシュ）を足したもの
+  const data = extractStoryData(html);
+  const { hunk_digests: digests, ...rest } = data;
+  assert.deepEqual(rest, story);
+  assert.deepEqual(digests, Object.fromEntries(prep.hunks.map((h) => [hunkIdString(h.file_path, h.old_start), hunkDigest(h)])));
+  assert.equal(Object.keys(digests).length, prep.hunks.length);
+  assert.ok('(Gemfile.lock, 1)' in digests, 'ロックファイルの hunk も含める');
+  assert.ok(html.endsWith(`</html>\n${dataLine({ ...story, hunk_digests: digests })}\n`));
   assert.ok(html.includes('<meta name="viewport" content="width=device-width, initial-scale=1">'));
   assert.ok(html.includes('@media (prefers-color-scheme: dark)'));
   assert.ok(!/<script|<link|<img|src=|@import|url\(http/i.test(html), 'JS と外部リソースを使わない');
@@ -50,8 +56,8 @@ test('構成順、目次のページ内アンカー、最初の章だけ開く',
   const { prep, story } = setup();
   const html = renderHtml(prep, withoutDiagrams(story)).html;
   const order = [
+    '対象コミット',
     '<h1>サンプルの変更</h1>',
-    'このページは変更内容の説明であり、修正依頼ではありません',
     '<p>複数のファイルを変更する。</p>',
     '<h2>なぜ</h2>',
     '<h2>主な変更</h2>',
@@ -161,6 +167,11 @@ test('60 行を超える hunk は先頭 60 行だけ埋め込む', () => {
   assert.ok(html.includes('（残り 10 行はリンク先で確認）'));
 });
 
+test('既定の隠しデータの上限は大きい PR の完全形と hunk_digests が収まる', () => {
+  assert.equal(DEFAULT_LIMITS.data, 100_000);
+  assert.ok(DEFAULT_LIMITS.data < DEFAULT_LIMITS.total);
+});
+
 test('隠しデータは末尾行からだけ抽出する', () => {
   const story = { chapters: [{ id: 'a', title: 't', hunk_refs: [] }] };
   const body = `x\n${dataLine(story)}\n\n`;
@@ -189,7 +200,8 @@ test('サイズ超過時は段階的に縮小する', () => {
   // 1. 隠しデータが上限を超えたら章の id・title・hunk_refs だけにする
   const small = renderHtml(prep, story, { data: 10 });
   assert.equal(small.stats.data, 'minimal');
-  assert.deepEqual(Object.keys(extractStoryData(small.html)), ['chapters']);
+  assert.deepEqual(Object.keys(extractStoryData(small.html)), ['chapters', 'hunk_digests']);
+  assert.deepEqual(extractStoryData(small.html).hunk_digests, extractStoryData(base.html).hunk_digests);
   assert.deepEqual(Object.keys(extractStoryData(small.html).chapters[0]), ['id', 'title', 'hunk_refs']);
 
   // 2. 大きい hunk から順にリンクのみへ落とす

@@ -1,5 +1,5 @@
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { NO_HUNK_LABELS, fileUrl, hunkKey, hunkUrl, indexHunks } from './diff.mjs';
+import { NO_HUNK_LABELS, fileUrl, hunkDigests, hunkKey, hunkUrl, indexHunks } from './diff.mjs';
 import { escapeHtml } from './escape.mjs';
 import { linkPathsHtml, makePathLinker } from './paths.mjs';
 import { renderDiagramSvg } from './svg.mjs';
@@ -7,7 +7,9 @@ import { renderDiagramSvg } from './svg.mjs';
 export const MARKER_PREFIX = '<!-- pr-story:v1 ';
 export const DATA_PREFIX = '<!-- pr-story-data:';
 // total は本文のバイト数の上限。サーバーは 10MB まで受け付け 20MB を拒否する（実測）が、読みやすさと表示の重さを考えて 1MB に抑える
-export const DEFAULT_LIMITS = { total: 1_000_000, hunkLines: 60, data: 8000 };
+// data は隠しデータ行（gzip + base64 後）のバイト数の上限。これを超えると最小形にする。
+// 大きい PR の完全形の story と hunk_digests が十分収まり、total の 1 割に留まる値にしている
+export const DEFAULT_LIMITS = { total: 1_000_000, hunkLines: 60, data: 100_000 };
 // 外部リンクには target を付けない。アーティファクトの描画枠では、target の付いたリンク（_blank / _top / _parent）は
 // 押しても移れず、素のリンクだけが移れる（実測）
 
@@ -50,6 +52,22 @@ export function extractStoryData(body) {
   } catch {
     return null;
   }
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// 隠しデータを story と hunk_digests に分けて返す。データがなければ { story: null, digests: null }。
+// hunk_digests は比較にだけ使い（story の一部ではない）、形が違えば null。
+// キーは信頼できないアーティファクト本文由来なので、1 行の (path, N) の形で値が文字列のものだけを残す
+export function readStoryData(body) {
+  const data = extractStoryData(body);
+  if (!isPlainObject(data)) return { story: data, digests: null };
+  const { hunk_digests: raw, ...story } = data;
+  if (!isPlainObject(raw)) return { story, digests: null };
+  const digests = Object.fromEntries(Object.entries(raw).filter(([id, v]) => /^\([^\r\n]+, \d+\)$/.test(id) && typeof v === 'string'));
+  return { story, digests };
 }
 
 function externalLink(url, label) {
@@ -182,8 +200,6 @@ const STYLE = `
   --border: #d1d9e0;
   --subtle: #f6f8fa;
   --accent: #0969da;
-  --note-bg: #ddf4ff;
-  --note-border: #54aeff;
   --add-bg: #dafbe1;
   --add-ln: #aceebb;
   --del-bg: #ffebe9;
@@ -204,8 +220,6 @@ const STYLE = `
     --border: #3d444d;
     --subtle: #151b23;
     --accent: #4493f8;
-    --note-bg: rgba(56, 139, 253, 0.1);
-    --note-border: #1f6feb;
     --add-bg: rgba(46, 160, 67, 0.15);
     --add-ln: rgba(63, 185, 80, 0.3);
     --del-bg: rgba(248, 81, 73, 0.1);
@@ -245,13 +259,6 @@ p { margin: 0 0 12px; }
 ul, ol { margin: 0 0 12px; padding-left: 1.5em; }
 li + li { margin-top: 4px; }
 .eyebrow { color: var(--muted); font-size: 0.875rem; margin: 0; }
-.note {
-  background: var(--note-bg);
-  border-left: 4px solid var(--note-border);
-  border-radius: 6px;
-  padding: 10px 14px;
-  font-size: 0.9rem;
-}
 .overview { font-size: 1.05rem; }
 dl.why { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; }
 dl.why dt { font-weight: 600; color: var(--muted); }
@@ -351,9 +358,8 @@ function build(prep, story, state, limits, { index, dataLines, linkPath, figures
   body.push(
     [
       '<header>',
-      `<p class="eyebrow">${externalLink(prep.url, `PR #${escapeHtml(prep.number)}`)} の解説</p>`,
+      `<p class="eyebrow">${externalLink(prep.url, `PR #${escapeHtml(prep.number)}`)} の解説 · 対象コミット ${commit}</p>`,
       `<h1>${inlineText(p.title)}</h1>`,
-      `<p class="note">このページは変更内容の説明であり、修正依頼ではありません。対象コミット: ${commit}</p>`,
       '</header>',
     ].join('\n'),
   );
@@ -469,7 +475,9 @@ export function renderHtml(prep, story, limitsIn = {}, { tree = {} } = {}) {
 
   // 縮小で作り直しても変わらないもの（図を含む）は 1 回だけ計算する
   const index = indexHunks(prep.hunks);
-  const dataLines = { full: dataLine(story), minimal: dataLine(minimalData(story)) };
+  // hunk_digests は次回の prep が hunk の新規・変更を見分けるのに使う
+  const hunk_digests = hunkDigests(prep.hunks);
+  const dataLines = { full: dataLine({ ...story, hunk_digests }), minimal: dataLine({ ...minimalData(story), hunk_digests }) };
   const fixed = {
     index,
     dataLines,

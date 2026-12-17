@@ -248,6 +248,16 @@ export function fingerprint(hunks) {
   return sum.digest('hex');
 }
 
+// hunk 1 つの中身（@@ ヘッダーと本文）の短いハッシュ。前回の story との比較に使う（位置が同じでも中身が変わったかを見分ける）
+export function hunkDigest(h) {
+  return createHash('sha256').update(h.header).update('\n').update(h.body).digest('hex').slice(0, 12);
+}
+
+// (file_path, old_start) の ID 文字列 → hunkDigest の対応表
+export function hunkDigests(hunks) {
+  return Object.fromEntries(hunks.map((h) => [hunkIdString(h.file_path, h.old_start), hunkDigest(h)]));
+}
+
 export function pathAnchor(path) {
   return 'diff-' + createHash('sha256').update(path, 'utf8').digest('hex');
 }

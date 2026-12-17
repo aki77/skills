@@ -147,10 +147,12 @@ function cmdPrep(ctx, positionals) {
   for (const f of WORK_FILES) removeIfExists(path.join(dir, f));
 
   const artifact = findArtifact(ctx.gh, pr);
-  const previous = artifact ? renderLib.extractStoryData(artifact.body) : null;
+  // hunk_digests は比較にだけ使い、Claude が編集する previous-story.json には残さない
+  const { story: previous, digests } = renderLib.readStoryData(artifact?.body);
+  const comparison = previous ? storyLib.classifyHunks(prep, digests) : null;
 
   fs.writeFileSync(path.join(dir, 'prep.json'), toJson(prep));
-  fs.writeFileSync(path.join(dir, 'prep.txt'), storyLib.buildPrepText(prep));
+  fs.writeFileSync(path.join(dir, 'prep.txt'), storyLib.buildPrepText(prep, comparison));
   fs.writeFileSync(path.join(dir, 'tree.json'), toJson(fetchTree(ctx.gh, pr, prep.head)));
   let previousPath = null;
   if (previous) {
@@ -167,7 +169,12 @@ function cmdPrep(ctx, positionals) {
     fingerprint: prep.fingerprint,
     diff_source: prep.diff_source,
     existing_artifact_url: artifactUrlOf(pr, artifact),
-    counts: { hunks: prep.hunks.length, preplaced: prep.preplaced.length, files_without_hunks: prep.files_without_hunks.length },
+    counts: {
+      hunks: prep.hunks.length,
+      preplaced: prep.preplaced.length,
+      files_without_hunks: prep.files_without_hunks.length,
+      previous: comparison ? comparison.counts : null,
+    },
   };
 }
 

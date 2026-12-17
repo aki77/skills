@@ -90,9 +90,20 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 
 - `dir`: 作業ディレクトリ（`os.tmpdir()` 配下）。以降のサブコマンドの `--dir` に渡す。
 - `prep_txt`: Claude が読む素材。節構成は `references/authoring-guide.md` を参照。
-- `previous_story`: 前回の story の JSON のパス。アーティファクトがあればその本文から取り出し、なければ `null`。**完全形**（prologue・章・support を含む）と**最小形**（章の `id`・`title`・`hunk_refs` だけ。サイズ超過で隠しデータが削られた場合）がある。どちらでも章構成は読み取れるので、章の `id` と `title` を保って、新規・変更の hunk だけを配置し直す。最小形のときは prologue などを前回から引き継げないので、改めて書く。
+- `previous_story`: 前回の story の JSON のパス。アーティファクトがあればその本文から取り出し、なければ `null`。**完全形**（prologue・章・support を含む）と**最小形**（章の `id`・`title`・`hunk_refs` だけ。サイズ超過で隠しデータが削られた場合）がある。最小形のときは prologue などを前回から引き継げないので、改めて書く。
 - `story_json`: Write する先のパス。
-- `counts`: `{hunks, preplaced, files_without_hunks}`。
+- `counts`: `{hunks, preplaced, files_without_hunks, previous}`。`previous` は前回の story との hunk の比較で、`{changed, new, removed, unchanged}`（件数）か `null`。前回の story がない場合と、前回の story に比較用のデータがない場合（古いアーティファクト）は `null`。ロックファイルの hunk は `changed` / `new` / `unchanged` に数えない。
+
+`counts.previous` が `null` でなければ、`prep.txt` の `=== HUNKS ===` の hunk 見出しに印が付く。`[前回から変更]` は前回と同じ `(file_path, old_start)` で中身が変わった hunk、`[前回なし]` は前回なかった hunk で、印のない hunk は前回と同じ中身である。前回あって今回ない hunk は `=== REMOVED SINCE PREVIOUS ===` に並ぶ。`previous_story` をもとに次のように作り直す。
+
+- 章の `id` と `title` を保つ。
+- `[前回なし]` の hunk を章か `support` に配置する。
+- `=== REMOVED SINCE PREVIOUS ===` の hunk を章・`support` から取り除く。
+- `[前回から変更]` か `[前回なし]` の hunk を含む章と、REMOVED で hunk が減った章は、`summary`（と図）を今の中身に合わせて書き直す。hunk がなくなった章は取り除く。
+- prologue（なぜ・主な変更・注意して見る点・影響範囲・用語集・構造図）は、根拠になった hunk が変わった項目を見直す。PR 本文やコミットも前回から変わっていることがあるので、`prep.txt` の `=== BODY ===` と `=== COMMITS ===` も読み直す。
+- 印のない hunk は、配置も説明もそのまま引き継いでよい。
+
+`previous_story` があるのに `counts.previous` が `null` のとき（古いアーティファクト）は、どの hunk が変わったか分からない。章構成は参考にしてよいが、すべての hunk を見直して配置と説明を確かめる。
 
 ### validate
 
