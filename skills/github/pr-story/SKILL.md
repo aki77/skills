@@ -97,13 +97,15 @@ Claude が書くのは `story.json`（hunk の章への割り当てと説明文�
 `counts.previous` が `null` でなければ、`prep.txt` の `=== HUNKS ===` の hunk 見出しに印が付く。`[前回から変更]` は前回と同じ `(file_path, old_start)` で中身が変わった hunk、`[前回なし]` は前回なかった hunk で、印のない hunk は前回と同じ中身である。前回あって今回ない hunk は `=== REMOVED SINCE PREVIOUS ===` に並ぶ。`previous_story` をもとに次のように作り直す。
 
 - 章の `id` と `title` を保つ。
-- `[前回なし]` の hunk を章か `support` に配置する。
+- `[前回なし]` の hunk を章か `support` に配置する。既存の章に収まらない話題なら、章を新しく足してよい。新しい章の `id` は、前回の story でも今回でも使っていないものにする（`ch6` のような連番でなくてよい）。章は `chapters` の並び順に「第 1 章」「第 2 章」と表示されるので、新しい章も読む順の位置に入れる。並べ替えると章の番号が前回から変わるので、`summary` や prologue の中では別の章を番号で呼ばず、タイトルで呼ぶ。
 - `=== REMOVED SINCE PREVIOUS ===` の hunk を章・`support` から取り除く。
 - `[前回から変更]` か `[前回なし]` の hunk を含む章と、REMOVED で hunk が減った章は、`summary`（と図）を今の中身に合わせて書き直す。hunk がなくなった章は取り除く。
 - prologue（なぜ・主な変更・注意して見る点・影響範囲・用語集・構造図）は、根拠になった hunk が変わった項目を見直す。PR 本文やコミットも前回から変わっていることがあるので、`prep.txt` の `=== BODY ===` と `=== COMMITS ===` も読み直す。
 - 印のない hunk は、配置も説明もそのまま引き継いでよい。
 
-`previous_story` があるのに `counts.previous` が `null` のとき（古いアーティファクト）は、どの hunk が変わったか分からない。章構成は参考にしてよいが、すべての hunk を見直して配置と説明を確かめる。
+`previous_story` があるのに `counts.previous` が `null` のとき（古いアーティファクト）は、どの hunk が変わったか分からない。章構成と章の `id`・`title` は出発点にしてよいが、`=== HUNKS ===` の全 hunk の本文を読み直し、配置が合っているか、章の `summary`・図・prologue が今の中身と食い違っていないかを確かめる。前回の文章を確かめずにそのまま使わない。
+
+hunk は `(file_path, old_start)` で突き合わせるので、上の行が増減して開始行がずれた hunk は、中身がほぼ同じでも REMOVED と `[前回なし]` の組として出る。同じファイルで REMOVED と `[前回なし]` が並んでいたら、前回の配置と説明を移して使えるか確かめる。
 
 ### validate
 
