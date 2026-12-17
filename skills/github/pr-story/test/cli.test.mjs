@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { CommandError, createGitHub, findStoryComment, parsePrSpec } from '../scripts/lib/github.mjs';
+import { CommandError, createGitHub, findStoryArtifact, parsePrSpec, parsePublishOutput } from '../scripts/lib/github.mjs';
 import { dataLine, markerLine } from '../scripts/lib/render.mjs';
 import { run } from '../scripts/pr-story.mjs';
 import { fixture, validStory } from './helpers.mjs';
@@ -49,14 +49,26 @@ function fakeExec(opts = {}) {
       if (opts.treeFails) throw new CommandError('gh api が失敗した: HTTP 404');
       return j({ truncated: false, tree: [{ path: 'app', type: 'tree' }, { path: 'app/components/x.rb', type: 'blob' }] });
     }
-    if (cmd === 'gh' && args[0] === 'api') {
-      const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
-      if (method === 'GET') return j([opts.comments ?? []]);
-      if (method === 'PATCH') {
-        if (opts.patchFails) throw new CommandError('gh api が失敗した: HTTP 403');
-        return j({ id: 11, html_url: 'https://github.com/octo/demo/pull/7#issuecomment-11' });
+    if (cmd === 'gh' && args[0] === 'api' && args[1] === 'user') return Buffer.from(`${opts.login ?? 'me'}\n`);
+    if (cmd === 'gh' && args[0] === 'pr-artifact') {
+      if (opts.noExtension) {
+        const stderr = 'unknown command "pr-artifact" for "gh"';
+        throw new CommandError(`gh pr-artifact list が失敗した: ${stderr}`, { stderr, status: 1 });
       }
-      if (method === 'POST') return j({ id: 12, html_url: 'https://github.com/octo/demo/pull/7#issuecomment-12' });
+      // 一覧は本文を含まない。本文は view で 1 件ずつ返す
+      if (args[1] === 'list') return j((opts.artifacts ?? []).map(({ body, ...rest }) => rest));
+      if (args[1] === 'view') {
+        const found = (opts.artifacts ?? []).find((a) => args[2] === PR_JSON.url && String(a.number) === args[3]);
+        if (!found || args.at(-2) !== '--json' || args.at(-1) !== 'body') throw new CommandError(`gh pr-artifact view が失敗した: ${args.join(' ')}`);
+        return j({ body: found.body });
+      }
+      if (args[1] === 'publish') {
+        if (opts.publishFails) throw new CommandError('gh pr-artifact publish が失敗した: HTTP 403', { status: 1 });
+        const existing = findStoryArtifact(opts.artifacts ?? [], opts.login ?? 'me');
+        const status = existing ? 'updated' : 'created';
+        const number = existing ? existing.number : 42;
+        return Buffer.from(`${status}\t${number}\tpr-story\t${args[args.indexOf('--body-file') + 1]}\t\n`);
+      }
     }
     throw new Error(`想定外の呼び出し: ${cmd} ${args.join(' ')}`);
   };
@@ -104,21 +116,54 @@ test('サブコマンドや引数の誤りは exit 2', async () => {
   assert.equal((await runCli(['render', '--bogus'])).code, 2);
 });
 
+const artifact = (fp, { number = 3, commitOid = HEAD, creator = { login: 'me' }, body } = {}) => ({
+  number,
+  name: 'pr-story',
+  type: 'embedded_html',
+  creator,
+  commitOid,
+  url: `https://github.com/octo/demo/pull/7/artifacts/${number}`,
+  body: body ?? `${markerLine(HEAD, fp)}\n<!DOCTYPE html>\n本文`,
+});
+
 test('check は absent / fresh / regenerate を返す', async () => {
   const absent = await runCli(['check', '7']);
   assert.equal(absent.json.status, 'absent');
-  assert.equal(absent.json.comment_url, null);
+  assert.equal(absent.json.artifact_url, null);
   assert.equal(absent.json.head, HEAD);
   const fp = absent.json.fingerprint;
+  assert.ok(absent.calls.some((c) => c.args.join(' ') === 'pr-artifact list https://github.com/octo/demo/pull/7 --commit all --type embedded_html --json number,name,type,creator,commitOid,url'));
+  assert.ok(!absent.calls.some((c) => c.args[0] === 'pr-artifact' && c.args[1] === 'view'));
+  assert.ok(absent.calls.some((c) => c.args.join(' ') === 'api user --jq .login'));
 
-  const comment = (f, id, created) => ({ id, created_at: created, html_url: `u${id}`, body: `${markerLine(HEAD, f)}\n本文` });
-  const fresh = await runCli(['check', '7'], { comments: [comment('0'.repeat(64), 1, '2026-01-01T00:00:00Z'), comment(fp, 2, '2026-01-02T00:00:00Z')] });
-  assert.deepEqual(fresh.json, { status: 'fresh', comment_url: 'u2', head: HEAD, fingerprint: fp });
+  // 他人のもの・別名のものは無視し、自分の pr-story のうち number が最大のものを使う
+  const others = [
+    { ...artifact(fp, { number: 9, creator: { login: 'someone' } }) },
+    { ...artifact(fp, { number: 8 }), name: 'other' },
+  ];
+  const fresh = await runCli(['check', '7'], { artifacts: [artifact('0'.repeat(64), { number: 1 }), artifact(fp, { number: 2, creator: 'me' }), ...others] });
+  assert.deepEqual(fresh.json, { status: 'fresh', artifact_url: 'https://github.com/octo/demo/pull/7/artifacts/2', head: HEAD, fingerprint: fp });
+  // 本文は選んだ 1 件だけ取る
+  const views = fresh.calls.filter((c) => c.args[0] === 'pr-artifact' && c.args[1] === 'view');
+  assert.deepEqual(views.map((c) => c.args), [['pr-artifact', 'view', 'https://github.com/octo/demo/pull/7', '2', '--json', 'body']]);
 
-  const regen = await runCli(['check', '7'], { comments: [comment('0'.repeat(64), 3, '2026-01-03T00:00:00Z'), { id: 9, body: '関係ないコメント' }] });
+  const regen = await runCli(['check', '7'], { artifacts: [artifact('0'.repeat(64), { number: 3 })] });
   assert.equal(regen.json.status, 'regenerate');
-  assert.equal(regen.json.comment_url, 'u3');
-  assert.ok(regen.calls.some((c) => c.args.join(' ') === 'api --paginate --slurp repos/octo/demo/issues/7/comments'));
+  assert.equal(regen.json.artifact_url, 'https://github.com/octo/demo/pull/7/artifacts/3');
+
+  // fingerprint が同じでも、版のコミットが現在の head と違えば作り直す
+  const moved = await runCli(['check', '7'], { artifacts: [artifact(fp, { commitOid: 'f'.repeat(40) })] });
+  assert.equal(moved.json.status, 'regenerate');
+
+  const noMarker = await runCli(['check', '7'], { artifacts: [artifact(fp, { body: '<p>手で書いた</p>' })] });
+  assert.equal(noMarker.json.status, 'regenerate');
+});
+
+test('gh pr-artifact 拡張がなければ導入方法を案内して exit 3', async () => {
+  const r = await runCli(['check', '7'], { noExtension: true });
+  assert.equal(r.code, 3);
+  assert.equal(r.json, null);
+  assert.match(r.err, /gh extension install github\/gh-pr-artifact/);
 });
 
 test('gh pr diff が失敗したら git diff に切り替え、両方だめなら exit 3', async () => {
@@ -133,12 +178,13 @@ test('gh pr diff が失敗したら git diff に切り替え、両方だめな�
 
 test('prep は作業ディレクトリに prep.json / prep.txt / previous-story.json を書く', async () => {
   const previous = validStory();
-  const r = await prepared({ comments: [{ id: 5, created_at: 'x', html_url: 'u5', body: `${markerLine(HEAD, 'f')}\n本文\n${dataLine(previous)}\n` }] });
+  const r = await prepared({ artifacts: [artifact('f', { number: 5, body: `${markerLine(HEAD, 'f')}\n本文\n</html>\n${dataLine(previous)}\n` })] });
   const dir = join(r.tmp, 'pr-story', 'octo-demo-7');
   assert.equal(r.json.dir, dir);
   assert.equal(r.json.prep_txt, join(dir, 'prep.txt'));
   assert.equal(r.json.story_json, join(dir, 'story.json'));
   assert.equal(r.json.previous_story, join(dir, 'previous-story.json'));
+  assert.equal(r.json.existing_artifact_url, 'https://github.com/octo/demo/pull/7/artifacts/5');
   assert.deepEqual(r.json.counts, { hunks: 8, preplaced: 1, files_without_hunks: 3 });
   assert.deepEqual(JSON.parse(readFileSync(r.json.previous_story, 'utf8')), previous);
   const prep = JSON.parse(readFileSync(join(dir, 'prep.json'), 'utf8'));
@@ -169,18 +215,18 @@ test('validate と render は tree.json を使ってパスを判定する', asyn
   assert.equal(v.code, 0, v.err);
   assert.deepEqual(v.json.warnings.find((w) => w.code === 'unlinked_paths').paths, [{ path: 'app/missing.rb', locations: ['prologue.impact[0]'] }]);
   assert.equal((await runCli(['render', '--dir', json.dir], {}, tmp)).code, 0);
-  const md = readFileSync(join(json.dir, 'comment.md'), 'utf8');
-  assert.ok(md.includes(`[app/components/x.rb](https://github.com/octo/demo/blob/${HEAD}/app/components/x.rb) と app/missing.rb`));
+  const html = readFileSync(join(json.dir, 'story.html'), 'utf8');
+  assert.ok(html.includes(`<a href="https://github.com/octo/demo/blob/${HEAD}/app/components/x.rb">app/components/x.rb</a> と app/missing.rb`));
 });
 
 test('prep は前回の作業ファイルを消す', async () => {
   const first = await prepared();
   writeFileSync(join(first.json.dir, 'story.json'), '{}');
-  writeFileSync(join(first.json.dir, 'comment.md'), 'old');
+  writeFileSync(join(first.json.dir, 'story.html'), 'old');
   const again = await runCli(['prep', '7'], {}, first.tmp);
   assert.equal(again.json.previous_story, null);
   assert.ok(!existsSync(join(first.json.dir, 'story.json')));
-  assert.ok(!existsSync(join(first.json.dir, 'comment.md')));
+  assert.ok(!existsSync(join(first.json.dir, 'story.html')));
 });
 
 test('validate は失敗時も問題の参照を JSON で出して exit 1、成功時に story.validated.json を書く', async () => {
@@ -212,12 +258,13 @@ test('validate は失敗時も問題の参照を JSON で出して exit 1、成�
 
   const rendered = await runCli(['render', '--dir', dir], {}, tmp);
   assert.equal(rendered.code, 0, rendered.err);
-  assert.equal(rendered.json.comment_md, join(dir, 'comment.md'));
+  assert.equal(rendered.json.story_html, join(dir, 'story.html'));
   assert.equal(rendered.json.data, 'full');
-  assert.ok(readFileSync(join(dir, 'comment.md'), 'utf8').startsWith('<!-- pr-story:v1 head='));
+  assert.equal(rendered.json.bytes, readFileSync(join(dir, 'story.html')).length);
+  assert.ok(readFileSync(join(dir, 'story.html'), 'utf8').startsWith('<!-- pr-story:v1 head='));
 });
 
-async function readyToPost(opts = {}) {
+async function readyToPublish(opts = {}) {
   const { json, tmp } = await prepared(opts);
   writeFileSync(join(json.dir, 'story.json'), JSON.stringify(validStory()));
   assert.equal((await runCli(['validate', '--dir', json.dir], opts, tmp)).code, 0);
@@ -225,52 +272,60 @@ async function readyToPost(opts = {}) {
   return { dir: json.dir, tmp };
 }
 
-const existing = [{ id: 11, created_at: '2026-01-01T00:00:00Z', html_url: 'u11', body: `${markerLine(HEAD, '0')}\n古い` }];
+const publishCall = (r) => r.calls.find((c) => c.args[0] === 'pr-artifact' && c.args[1] === 'publish');
 
-test('post は既存コメントがあれば PATCH する', async () => {
-  const { dir, tmp } = await readyToPost();
-  const r = await runCli(['post', '--dir', dir], { comments: existing }, tmp);
+test('publish は自分のアーティファクトがなければ作る', async () => {
+  const { dir, tmp } = await readyToPublish();
+  const r = await runCli(['publish', '--dir', dir], {}, tmp);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.json, { ok: true, action: 'updated', comment_url: 'https://github.com/octo/demo/pull/7#issuecomment-11', comment_id: 11 });
-  const patch = r.calls.find((c) => c.args.includes('PATCH'));
-  assert.deepEqual(patch.args, ['api', '--method', 'PATCH', 'repos/octo/demo/issues/comments/11', '--input', '-']);
-  assert.equal(JSON.parse(patch.input).body, readFileSync(join(dir, 'comment.md'), 'utf8'));
-  assert.ok(!r.calls.some((c) => c.args.includes('POST')));
+  assert.deepEqual(r.json, { ok: true, action: 'created', artifact_url: 'https://github.com/octo/demo/pull/7/artifacts/42', artifact_number: 42 });
+  assert.deepEqual(publishCall(r).args, [
+    'pr-artifact', 'publish', 'https://github.com/octo/demo/pull/7',
+    '--name', 'pr-story', '--type', 'embedded_html', '--body-file', join(dir, 'story.html'), '--commit', HEAD,
+  ]);
 });
 
-test('post は既存コメントがなければ POST する', async () => {
-  const { dir, tmp } = await readyToPost();
-  const r = await runCli(['post', '--dir', dir], {}, tmp);
-  assert.equal(r.code, 0);
-  assert.equal(r.json.action, 'created');
-  assert.equal(r.json.comment_id, 12);
-  assert.ok(r.calls.some((c) => c.args.join(' ') === 'api --method POST repos/octo/demo/issues/7/comments --input -'));
+test('publish は既存のアーティファクトがあれば新しい版にする', async () => {
+  const { dir, tmp } = await readyToPublish();
+  const r = await runCli(['publish', '--dir', dir], { artifacts: [artifact('0', { number: 11 })] }, tmp);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.json, { ok: true, action: 'updated', artifact_url: 'https://github.com/octo/demo/pull/7/artifacts/11', artifact_number: 11 });
 });
 
-test('post は head が動いていたら exit 1 で何も書き込まない', async () => {
-  const { dir, tmp } = await readyToPost();
-  const r = await runCli(['post', '--dir', dir], { currentHead: 'e'.repeat(40) }, tmp);
+test('publish は head が動いていたら exit 1 で何も書き込まない', async () => {
+  const { dir, tmp } = await readyToPublish();
+  const r = await runCli(['publish', '--dir', dir], { currentHead: 'e'.repeat(40) }, tmp);
   assert.equal(r.code, 1);
   assert.deepEqual(r.json, { ok: false, error: 'head_moved', prep_head: HEAD, current_head: 'e'.repeat(40) });
-  assert.ok(!r.calls.some((c) => c.args.includes('--method')));
+  assert.equal(publishCall(r), undefined);
 });
 
-test('post は PATCH が失敗しても POST に切り替えず exit 3', async () => {
-  const { dir, tmp } = await readyToPost();
-  const r = await runCli(['post', '--dir', dir], { comments: existing, patchFails: true }, tmp);
-  assert.equal(r.code, 3);
-  assert.match(r.err, /HTTP 403/);
-  assert.ok(!r.calls.some((c) => c.args.includes('POST')));
+test('publish の失敗と拡張がないときは exit 3', async () => {
+  const { dir, tmp } = await readyToPublish();
+  const failed = await runCli(['publish', '--dir', dir], { publishFails: true }, tmp);
+  assert.equal(failed.code, 3);
+  assert.match(failed.err, /HTTP 403/);
+  const missing = await runCli(['publish', '--dir', dir], { noExtension: true }, tmp);
+  assert.equal(missing.code, 3);
+  assert.match(missing.err, /gh extension install github\/gh-pr-artifact/);
 });
 
-test('findStoryComment はマーカーで始まる最新のコメントを選ぶ', () => {
-  const m = markerLine(HEAD, '0');
-  const c = findStoryComment([
-    { id: 1, created_at: '2026-01-02T00:00:00Z', body: `${m}\n` },
-    { id: 2, created_at: '2026-01-01T00:00:00Z', body: `${m}\n` },
-    { id: 3, created_at: '2026-01-03T00:00:00Z', body: `引用\n${m}` },
-  ]);
-  assert.equal(c.id, 1);
+test('publish の出力は 5 列のタブ区切りで、reason が空の created / updated だけ成功', () => {
+  assert.deepEqual(parsePublishOutput('created\t5\tpr-story\t/tmp/story.html\t\n'), {
+    status: 'created', number: 5, name: 'pr-story', source: '/tmp/story.html', reason: '',
+  });
+  assert.equal(parsePublishOutput('updated\t6\tpr-story\t-\t').number, 6);
+  assert.throws(() => parsePublishOutput('updated\t6\tpr-story\t-\tattachment failed\n'), CommandError);
+  assert.throws(() => parsePublishOutput('skipped\t6\tpr-story\t-\t'), CommandError);
+  assert.throws(() => parsePublishOutput(''), CommandError);
+});
+
+test('findStoryArtifact は自分の pr-story のうち number が最大のものを選ぶ', () => {
+  const a = (number, name, creator) => ({ number, name, creator });
+  const list = [a(1, 'pr-story', { login: 'me' }), a(4, 'pr-story', 'me'), a(9, 'pr-story', { login: 'you' }), a(7, 'x', 'me'), a(5, 'pr-story', null)];
+  assert.equal(findStoryArtifact(list, 'me').number, 4);
+  assert.equal(findStoryArtifact(list, 'nobody'), null);
+  assert.equal(findStoryArtifact([], 'me'), null);
 });
 
 test('エントリを直接実行すると引数なしで exit 2', () => {

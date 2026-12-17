@@ -34,9 +34,9 @@ const USAGE = `使い方:
   node pr-story.mjs prep [PR番号|PR URL]
   node pr-story.mjs validate --dir <作業ディレクトリ>
   node pr-story.mjs render --dir <作業ディレクトリ>
-  node pr-story.mjs post --dir <作業ディレクトリ>`;
+  node pr-story.mjs publish --dir <作業ディレクトリ>`;
 
-const WORK_FILES = ['prep.json', 'prep.txt', 'tree.json', 'previous-story.json', 'story.json', 'story.validated.json', 'comment.md'];
+const WORK_FILES = ['prep.json', 'prep.txt', 'tree.json', 'previous-story.json', 'story.json', 'story.validated.json', 'story.html'];
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -112,15 +112,32 @@ function loadPr(gh, spec) {
   return { pr, prep: buildPrep(pr, diff, source) };
 }
 
+function prRef(prep) {
+  return { host: prep.host, owner: prep.owner, repo: prep.repo, number: prep.number, url: prep.url };
+}
+
+// 自分の pr-story アーティファクト（なければ null）。本文は見つけた 1 件についてだけ取る
+function findArtifact(gh, pr) {
+  const artifact = githubLib.findStoryArtifact(gh.listArtifacts(pr), gh.currentUser(pr));
+  return artifact ? { ...artifact, body: gh.viewArtifactBody(pr, artifact.number) } : null;
+}
+
+function artifactUrlOf(pr, artifact) {
+  if (!artifact) return null;
+  return artifact.url || githubLib.artifactUrl(pr, artifact.number);
+}
+
 function cmdCheck(ctx, positionals) {
   const { pr, prep } = loadPr(ctx.gh, positionals[0]);
-  const comment = githubLib.findStoryComment(ctx.gh.listComments(pr));
+  const artifact = findArtifact(ctx.gh, pr);
   let status = 'absent';
-  if (comment) {
-    const marker = renderLib.parseMarker(comment.body);
-    status = marker && marker.fingerprint === prep.fingerprint ? 'fresh' : 'regenerate';
+  if (artifact) {
+    const marker = renderLib.parseMarker(artifact.body);
+    // head が違う版は Artifacts タブの既定の表示から外れるので、fingerprint が同じでも作り直す
+    const fresh = marker && marker.fingerprint === prep.fingerprint && artifact.commitOid === prep.head;
+    status = fresh ? 'fresh' : 'regenerate';
   }
-  return { status, comment_url: comment?.html_url ?? null, head: prep.head, fingerprint: prep.fingerprint };
+  return { status, artifact_url: artifactUrlOf(pr, artifact), head: prep.head, fingerprint: prep.fingerprint };
 }
 
 function cmdPrep(ctx, positionals) {
@@ -129,8 +146,8 @@ function cmdPrep(ctx, positionals) {
   fs.mkdirSync(dir, { recursive: true });
   for (const f of WORK_FILES) removeIfExists(path.join(dir, f));
 
-  const comment = githubLib.findStoryComment(ctx.gh.listComments(pr));
-  const previous = comment ? renderLib.extractStoryData(comment.body) : null;
+  const artifact = findArtifact(ctx.gh, pr);
+  const previous = artifact ? renderLib.extractStoryData(artifact.body) : null;
 
   fs.writeFileSync(path.join(dir, 'prep.json'), toJson(prep));
   fs.writeFileSync(path.join(dir, 'prep.txt'), storyLib.buildPrepText(prep));
@@ -149,7 +166,7 @@ function cmdPrep(ctx, positionals) {
     head: prep.head,
     fingerprint: prep.fingerprint,
     diff_source: prep.diff_source,
-    existing_comment_url: comment?.html_url ?? null,
+    existing_artifact_url: artifactUrlOf(pr, artifact),
     counts: { hunks: prep.hunks.length, preplaced: prep.preplaced.length, files_without_hunks: prep.files_without_hunks.length },
   };
 }
@@ -158,7 +175,7 @@ function cmdValidate(ctx, values) {
   const dir = requireDir(values);
   const out = path.join(dir, 'story.validated.json');
   removeIfExists(out);
-  removeIfExists(path.join(dir, 'comment.md'));
+  removeIfExists(path.join(dir, 'story.html'));
   const prep = readJson(path.join(dir, 'prep.json'));
   const storyPath = path.join(dir, 'story.json');
   const fail = (code, message) => {
@@ -180,31 +197,30 @@ function cmdValidate(ctx, values) {
 
 function cmdRender(ctx, values) {
   const dir = requireDir(values);
-  const out = path.join(dir, 'comment.md');
+  const out = path.join(dir, 'story.html');
   removeIfExists(out);
   const validated = path.join(dir, 'story.validated.json');
   if (!fs.existsSync(validated)) throw new UsageError(`${validated} がない。先に validate を成功させること`);
   const prep = readJson(path.join(dir, 'prep.json'));
   try {
-    const { markdown, stats } = renderLib.renderComment(prep, readJson(validated), {}, { tree: readTree(dir) });
-    fs.writeFileSync(out, markdown);
-    return { ok: true, comment_md: out, ...stats };
+    const { html, stats } = renderLib.renderHtml(prep, readJson(validated), {}, { tree: readTree(dir) });
+    fs.writeFileSync(out, html);
+    return { ok: true, story_html: out, ...stats };
   } catch (e) {
-    if (e instanceof renderLib.RenderSizeError) throw new ContentError(e.message, { ok: false, error: 'too_large', comment_md: null, ...e.stats });
+    if (e instanceof renderLib.RenderSizeError) throw new ContentError(e.message, { ok: false, error: 'too_large', story_html: null, ...e.stats });
     throw e;
   }
 }
 
-function cmdPost(ctx, values) {
+function cmdPublish(ctx, values) {
   const dir = requireDir(values);
-  const commentPath = path.join(dir, 'comment.md');
-  if (!fs.existsSync(commentPath)) throw new UsageError(`${commentPath} がない。先に render を実行すること`);
+  const htmlPath = path.join(dir, 'story.html');
+  if (!fs.existsSync(htmlPath)) throw new UsageError(`${htmlPath} がない。先に render を実行すること`);
   const prep = readJson(path.join(dir, 'prep.json'));
-  const body = fs.readFileSync(commentPath, 'utf8');
-  if (!body.startsWith(renderLib.MARKER_PREFIX)) {
-    throw new ContentError('comment.md の先頭にマーカーがない。render で作り直すこと', { ok: false, error: 'invalid_comment' });
+  if (!fs.readFileSync(htmlPath, 'utf8').startsWith(renderLib.MARKER_PREFIX)) {
+    throw new ContentError('story.html の先頭にマーカーがない。render で作り直すこと', { ok: false, error: 'invalid_html' });
   }
-  const pr = { host: prep.host, owner: prep.owner, repo: prep.repo, number: prep.number, url: prep.url };
+  const pr = prRef(prep);
   const head = ctx.gh.currentHead(pr);
   if (head !== prep.head) {
     throw new ContentError(`prep の後に head が動いた（${prep.head.slice(0, 7)} → ${head.slice(0, 7)}）。prep からやり直すこと`, {
@@ -214,10 +230,9 @@ function cmdPost(ctx, values) {
       current_head: head,
     });
   }
-  const existing = githubLib.findStoryComment(ctx.gh.listComments(pr));
-  // PATCH が失敗しても POST には切り替えない（重複投稿を避ける）
-  const res = existing ? ctx.gh.updateComment(pr, existing.id, body) : ctx.gh.createComment(pr, body);
-  return { ok: true, action: existing ? 'updated' : 'created', comment_url: res.html_url, comment_id: res.id };
+  // 同名の自分のアーティファクトがあれば新しい版になる。成功でなければ CommandError（exit 3）
+  const res = ctx.gh.publishArtifact(pr, htmlPath, prep.head);
+  return { ok: true, action: res.status, artifact_url: res.url, artifact_number: res.number };
 }
 
 export async function run(argv, ctx = {}) {
@@ -242,7 +257,7 @@ export async function run(argv, ctx = {}) {
       prep: () => cmdPrep(full, positionals),
       validate: () => cmdValidate(full, values),
       render: () => cmdRender(full, values),
-      post: () => cmdPost(full, values),
+      publish: () => cmdPublish(full, values),
     };
     if (!handlers[sub]) throw new UsageError(sub ? `不明なサブコマンド: ${sub}` : 'サブコマンドを指定すること');
     emit(handlers[sub]());

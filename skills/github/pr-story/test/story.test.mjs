@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPrepText, lintDiagram, REASON_AUTO_FILLED, REASON_PREPLACED, truncateTitle, validateStory } from '../scripts/lib/story.mjs';
+import { buildPrepText, REASON_AUTO_FILLED, REASON_PREPLACED, truncateTitle, validateStory } from '../scripts/lib/story.mjs';
 import { prepFrom, validStory } from './helpers.mjs';
 
 const codes = (res) => res.errors.map((e) => e.code);
@@ -159,44 +159,85 @@ test('リンクにならないパスは unlinked_paths の警告にし、失敗�
   assert.ok(!validateStory(validStory(), prepFrom('basic.diff')).warnings.some((x) => x.code === 'unlinked_paths'));
 });
 
-const REAL_DIAGRAM = `flowchart LR
-  A[PR opened / synchronize / ready_for_review] --> G[generate: 読み取り専用]
-  B[/story コメント] --> G
-  G -->|generated == true| P[publish: pull-requests write]
-  P --> C[sticky コメント]`;
-
-test('lintDiagram: 引用符なしの危険なラベルを検出する', () => {
-  const bad = lintDiagram(REAL_DIAGRAM);
-  assert.ok(bad.includes('[/story コメント'), JSON.stringify(bad));
-  assert.ok(bad.includes('|generated == true|'), JSON.stringify(bad));
-  assert.ok(bad.some((l) => l.includes('generate: ')));
-  assert.ok(!bad.some((l) => l.includes('sticky')));
-});
-
-test('lintDiagram: 引用符付き・安全なラベル・flowchart 以外は空配列', () => {
-  const quoted = `flowchart LR
-  A["PR opened / synchronize"] --> G["generate: 読み取り専用"]
-  B["/story コメント"] --> G
-  G -->|"generated == true"| P["publish: pull-requests write"]
-  P --> C["sticky コメント"]`;
-  assert.deepEqual(lintDiagram(quoted), []);
-  assert.deepEqual(lintDiagram('graph TD\n  A[Foo] --> B[日本語ラベル]\n  B -->|yes| C{ok_1.2}'), []);
-  assert.deepEqual(lintDiagram('%% c\n\nsequenceDiagram\n  A->>B: hello (x) / y'), []);
-  assert.deepEqual(lintDiagram(''), []);
-});
-
-test('unsafe_diagram: prologue と章の危険な図を path 付きで失敗にし、安全な図は通る', () => {
+test('図: 正規化し、省略・null・空文字列は null にする', () => {
   const story = validStory();
-  story.prologue.diagram = REAL_DIAGRAM;
-  story.chapters[1].diagram = 'flowchart LR\n  A[/x] --> B';
+  story.prologue.diagram = {
+    direction: ' TB ',
+    nodes: [{ id: ' a ', label: ' 入力 ' }, { id: 'b', label: 'out' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a', label: null }],
+  };
+  story.chapters[0].diagram = '';
+  delete story.chapters[1].diagram;
+  const res = validateStory(story, prepFrom('basic.diff'));
+  assert.equal(res.ok, true, JSON.stringify(res.errors));
+  assert.deepEqual(res.story.prologue.diagram, {
+    direction: 'TB',
+    nodes: [{ id: 'a', label: '入力' }, { id: 'b', label: 'out' }],
+    edges: [{ from: 'a', to: 'b', label: '' }, { from: 'b', to: 'a', label: '' }],
+  });
+  assert.equal(res.story.chapters[0].diagram, null);
+  assert.equal(res.story.chapters[1].diagram, null);
+
+  const s2 = validStory();
+  s2.prologue.diagram = null;
+  assert.equal(validateStory(s2, prepFrom('basic.diff')).story.prologue.diagram, null);
+});
+
+test('invalid_diagram: 形の誤りを path 付きでまとめて報告する', () => {
+  const story = validStory();
+  story.prologue.diagram = {
+    direction: 'TD',
+    nodes: [
+      { id: 'a', label: 'x' },
+      { id: 'a', label: 'dup' },
+      { id: 'b c', label: 'y' },
+      { id: 'd', label: '' },
+      { id: 'e', label: 'あ'.repeat(41) },
+    ],
+    edges: [{ from: 'a', to: 'zzz', label: '' }, { from: 'a', to: 'e', label: 'x'.repeat(21) }, 'a-->e'],
+  };
+  story.chapters[1].diagram = 'flowchart LR\n  A --> B';
   const res = validateStory(story, prepFrom('basic.diff'));
   assert.equal(res.ok, false);
-  const paths = res.errors.filter((e) => e.code === 'unsafe_diagram').map((e) => e.path);
-  assert.deepEqual(paths, ['prologue.diagram', 'chapters[1](id=ch2).diagram']);
-  assert.ok(res.errors[0].labels.length > 0);
+  const paths = res.errors.filter((e) => e.code === 'invalid_diagram').map((e) => e.path);
+  assert.deepEqual(paths, [
+    'prologue.diagram.direction',
+    'prologue.diagram.nodes[1].id',
+    'prologue.diagram.nodes[2].id',
+    'prologue.diagram.nodes[3].label',
+    'prologue.diagram.nodes[4].label',
+    'prologue.diagram.edges[0].to',
+    'prologue.diagram.edges[1].label',
+    'prologue.diagram.edges[2]',
+    'chapters[1](id=ch2).diagram',
+  ]);
+});
 
-  story.prologue.diagram = 'flowchart LR\n  A["a / b"] --> B[日本語]';
-  story.chapters[1].diagram = '';
-  const ok = validateStory(story, prepFrom('basic.diff'));
-  assert.equal(ok.ok, true, JSON.stringify(ok.errors));
+test('invalid_diagram: ノードは 1〜12 個、境界値の長さは通る', () => {
+  const make = (n) => ({ direction: 'LR', nodes: Array.from({ length: n }, (_, i) => ({ id: `n${i}`, label: `ノード${i}` })), edges: [] });
+  for (const [n, ok] of [[0, false], [1, true], [12, true], [13, false]]) {
+    const story = validStory();
+    story.prologue.diagram = make(n);
+    const res = validateStory(story, prepFrom('basic.diff'));
+    assert.equal(res.ok, ok, `${n} 個: ${JSON.stringify(res.errors)}`);
+    if (!ok) assert.deepEqual(res.errors.map((e) => e.path), ['prologue.diagram.nodes']);
+  }
+  const story = validStory();
+  story.prologue.diagram = {
+    direction: 'LR',
+    nodes: [{ id: 'A-1_b', label: 'あ'.repeat(40) }, { id: 'z', label: 'z' }],
+    edges: [{ from: 'A-1_b', to: 'z', label: 'い'.repeat(20) }],
+  };
+  assert.equal(validateStory(story, prepFrom('basic.diff')).ok, true);
+  story.prologue.diagram.nodes = 'a';
+  story.prologue.diagram.edges = [];
+  assert.deepEqual(codes(validateStory(story, prepFrom('basic.diff'))), ['invalid_diagram']);
+});
+
+test('図のラベル中のパスは unlinked_paths の対象にしない', () => {
+  const story = validStory();
+  story.prologue.diagram = { direction: 'LR', nodes: [{ id: 'a', label: 'app/missing.rb' }], edges: [] };
+  const res = validateStory(story, prepFrom('basic.diff'));
+  assert.equal(res.ok, true);
+  assert.ok(!res.warnings.some((w) => w.code === 'unlinked_paths'));
 });
