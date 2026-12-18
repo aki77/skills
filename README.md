@@ -37,7 +37,6 @@
 
 | スキル名 | 説明 |
 |----------|------|
-| [llm-wiki](skills/knowledge/llm-wiki/) | 個人の知識をWiki・ナレッジベースとして永続的に蓄積・管理する |
 | [doc-sync](skills/knowledge/doc-sync/) | コードドキュメントを実際のコード変更に同期させる |
 
 ## ruby
