@@ -16,10 +16,7 @@
 | スキル名 | 説明 |
 |----------|------|
 | [pr-summary](skills/github/pr-summary/) | GitHub PR URLを受け取り、日本語でサマリーを生成する |
-| [pr-human-review-gate](skills/github/pr-human-review-gate/) | GitHub PR を8トリガーに照らして人間レビューの要否を判定し、required / pending / optional で報告する |
 | [dependabot-triage](skills/github/dependabot-triage/) | Dependabot のPR・設定を診断し、ノイズPRや不要な更新を抑える正しい対処を選ぶスキル |
-| [pr-review-comments-resolve](skills/github/pr-review-comments-resolve/) | GitHub PRのレビューコメントのうち、Hide・解決済みでないものだけを抽出して対応する |
-| [diagnose-ci-failure](skills/github/diagnose-ci-failure/) | GitHub Actions のCI失敗を、原因分類・ローカル再現・修正・検証まで体系的に進める |
 | [pr-review-guide](skills/github/pr-review-guide/) | GitHub PR を初見のレビュアー向けに図解した自己完結HTMLを1ファイル生成する |
 | [pr-story](skills/github/pr-story/) | GitHub PR の差分を機能単位の章に分け、章順に読む案内を PR アーティファクト向けの HTML として生成する |
 
@@ -46,7 +43,6 @@
 | [ruby-rails-ci-matrix](skills/ruby/ruby-rails-ci-matrix/) | Ruby gem の CI でテストする Ruby・Rails のバージョンマトリクスを保守する |
 | [database-consistency-enable](skills/ruby/database-consistency-enable/) | database_consistency のチェッカーを1つずつ段階的に有効化し、違反を修正または理由付きで個別無効化する |
 | [herb-enable-rule](skills/ruby/herb-enable-rule/) | herb-lint の無効化中ルールを1つ有効化する。違反抽出・自動修正の振り分け・exclude 設定・検証・コミットまで一連の流れを再現する |
-| [erblint-todo-init](skills/ruby/erblint-todo-init/) | erblint の既存違反をファイル単位で無効化する todo ファイル群を生成・初期化する |
 
 ## misc
 
