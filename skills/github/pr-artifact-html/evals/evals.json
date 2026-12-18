@@ -1,0 +1,26 @@
+{
+  "skill_name": "pr-artifact-html",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "CI のテスト結果を PR に添付したい。次の JSON から、ステータス（passed / failed / skipped）で絞り込めるテスト結果ビューアを PR アーティファクト用の HTML として作って。件数の集計も上に出してほしい。\n\n```json\n[\n  {\n    \"name\": \"auth/login succeeds with valid password\",\n    \"status\": \"passed\",\n    \"duration\": 0.42\n  },\n  {\n    \"name\": \"auth/login rejects wrong password\",\n    \"status\": \"passed\",\n    \"duration\": 0.38\n  },\n  {\n    \"name\": \"auth/logout clears session\",\n    \"status\": \"passed\",\n    \"duration\": 0.21\n  },\n  {\n    \"name\": \"cart/add item updates total\",\n    \"status\": \"failed\",\n    \"duration\": 1.05\n  },\n  {\n    \"name\": \"cart/remove last item empties cart\",\n    \"status\": \"passed\",\n    \"duration\": 0.33\n  },\n  {\n    \"name\": \"cart/apply coupon\",\n    \"status\": \"skipped\",\n    \"duration\": 0\n  },\n  {\n    \"name\": \"checkout/shipping address validation\",\n    \"status\": \"failed\",\n    \"duration\": 2.31\n  },\n  {\n    \"name\": \"checkout/payment form renders\",\n    \"status\": \"passed\",\n    \"duration\": 0.77\n  },\n  {\n    \"name\": \"search/returns results for keyword\",\n    \"status\": \"passed\",\n    \"duration\": 0.64\n  },\n  {\n    \"name\": \"search/handles empty query\",\n    \"status\": \"passed\",\n    \"duration\": 0.12\n  }\n]\n```",
+      "expected_output": "データを <script type=\"application/json\"> に埋め込んだ HTML と、DOMContentLoaded を待たずに即時実行する JS を別に書き、build で 1 ファイルにまとめた HTML が出力される。ステータスのボタンで行を絞り込め、集計が表示される。check の errors が 0 件で、出力パス・バイト数・check の結果が報告される。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "PR に依存パッケージの一覧を表で添付したい。React を使って、列見出しをクリックすると昇順・降順で並べ替えられる表を PR アーティファクトの HTML として作って。データは次のとおり。\n\n```json\n[\n  {\n    \"package\": \"react\",\n    \"version\": \"18.3.1\",\n    \"size_kb\": 6.4,\n    \"license\": \"MIT\",\n    \"updated\": \"2024-04-26\"\n  },\n  {\n    \"package\": \"lodash\",\n    \"version\": \"4.17.21\",\n    \"size_kb\": 531.3,\n    \"license\": \"MIT\",\n    \"updated\": \"2021-02-20\"\n  },\n  {\n    \"package\": \"zod\",\n    \"version\": \"3.23.8\",\n    \"size_kb\": 57.2,\n    \"license\": \"MIT\",\n    \"updated\": \"2024-05-08\"\n  },\n  {\n    \"package\": \"date-fns\",\n    \"version\": \"3.6.0\",\n    \"size_kb\": 22.1,\n    \"license\": \"MIT\",\n    \"updated\": \"2024-03-18\"\n  },\n  {\n    \"package\": \"axios\",\n    \"version\": \"1.7.2\",\n    \"size_kb\": 13.9,\n    \"license\": \"MIT\",\n    \"updated\": \"2024-05-21\"\n  },\n  {\n    \"package\": \"esbuild\",\n    \"version\": \"0.21.5\",\n    \"size_kb\": 9.1,\n    \"license\": \"MIT\",\n    \"updated\": \"2024-06-09\"\n  }\n]\n```",
+      "expected_output": "React のコードを esbuild で IIFE にまとめ（--format=iife、NODE_ENV を production に define、JSX なら --jsx=automatic）、CSS は HTML の <style> に書き、build で埋め込んだ HTML が出力される。npm パッケージと作業ファイルは一時ディレクトリに置かれ、リポジトリを汚さない。check の errors が 0 件で、バイト数が報告される。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "ログイン画面の変更前後のスクリーンショット evals/files/before.png と evals/files/after.png を左右に並べて比較する PR アーティファクト用の HTML を作って。スマホで見たときは縦に並ぶようにして。",
+      "expected_output": "JS を使わない HTML で、2 枚の画像を相対パスで参照し、build によって data URI に置き換えた 1 ファイルが出力される（inlined_assets に 2 件）。メディアクエリで狭い幅では縦並びになり、見出しは本文の h1 に書かれる。check の errors が 0 件。",
+      "files": [
+        "evals/files/before.png",
+        "evals/files/after.png"
+      ]
+    }
+  ]
+}

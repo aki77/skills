@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  /* 描画枠では head は捨てられるが <style> は効く。title / meta viewport は無視されるので置かない */
+  :root {
+    color-scheme: light dark;
+    --fg: #1f2328;
+    --muted: #59636e;
+    --bg: #ffffff;
+    --subtle: #f6f8fa;
+    --border: #d1d9e0;
+    --accent: #0969da;
+    --ok: #1a7f37;
+    --ng: #d1242f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #f0f6fc;
+      --muted: #9198a1;
+      --bg: #0d1117;
+      --subtle: #151b23;
+      --border: #3d444d;
+      --accent: #4493f8;
+      --ok: #3fb950;
+      --ng: #f85149;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    color: var(--fg);
+    background: var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 1.5em; margin: 0 0 4px; }
+  h2 { font-size: 1.2em; margin: 24px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+  .lead { color: var(--muted); margin: 0 0 16px; }
+  a { color: var(--accent); }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+  pre { background: var(--subtle); padding: 8px 12px; border-radius: 6px; overflow-x: auto; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--subtle); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--ok); }
+  .ng { color: var(--ng); }
+  details { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; }
+  summary { cursor: pointer; padding: 8px 12px; background: var(--subtle); border-radius: 6px; }
+  details[open] > summary { border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; }
+  details > .body { padding: 8px 12px; }
+  img { max-width: 100%; height: auto; }
+  /* CSS だけの絞り込み。radio は視覚的に隠す（display:none だとキーボード操作できない） */
+  .filter > input { position: absolute; opacity: 0; pointer-events: none; }
+  .filter > label { display: inline-block; padding: 4px 12px; margin: 0 4px 8px 0; border: 1px solid var(--border); border-radius: 999px; cursor: pointer; }
+  .filter > input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #f-all:checked ~ label[for="f-all"],
+  #f-ok:checked ~ label[for="f-ok"],
+  #f-ng:checked ~ label[for="f-ng"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  #f-ok:checked ~ .table-wrap tr[data-s="ng"],
+  #f-ng:checked ~ .table-wrap tr[data-s="ok"] { display: none; }
+  @media (max-width: 600px) {
+    body { padding: 10px; font-size: 13px; }
+    th, td { padding: 4px 6px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>タイトル</h1>
+  <p class="lead">このページの要約を 1〜2 文で書く。</p>
+
+  <h2>結果</h2>
+  <!-- 絞り込み（JS なし）: radio は制御対象と同じ親の兄弟にし、必ず先に置く（~ は後ろの兄弟にしか効かない）。各 label は対応する radio の直後に置く -->
+  <div class="filter">
+    <input type="radio" name="f" id="f-all" checked><label for="f-all">すべて</label>
+    <input type="radio" name="f" id="f-ok"><label for="f-ok">成功</label>
+    <input type="radio" name="f" id="f-ng"><label for="f-ng">失敗</label>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>項目</th><th>状態</th><th>件数</th></tr>
+        </thead>
+        <tbody>
+          <tr data-s="ok"><td>例 A</td><td class="ok">成功</td><td class="num">12</td></tr>
+          <tr data-s="ng"><td>例 B</td><td class="ng">失敗</td><td class="num">3</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <h2>詳細</h2>
+  <details>
+    <summary>例 B の詳細（クリックで開く）</summary>
+    <div class="body">
+      <p>折りたたみは details / summary で JS なしに作れる。</p>
+      <pre><code>ここにログなどを書く</code></pre>
+    </div>
+  </details>
+</main>
+</body>
+</html>
