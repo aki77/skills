@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { buildIndex, fingerprint, parseDiff } from '../scripts/lib/diff.mjs';
+import { buildIndex, parseDiff } from '../scripts/lib/diff.mjs';
 
 export function fixture(name) {
   return readFileSync(fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url)));
@@ -22,7 +22,6 @@ export function prepFrom(name, extra = {}) {
     base: 'b'.repeat(40),
     head: 'a'.repeat(40),
     diff_source: 'gh',
-    fingerprint: fingerprint(index.hunks),
     commits: [{ oid: 'c'.repeat(40), headline: 'feat: サンプル', body: '詳細' }],
     ...index,
     ...extra,

@@ -1,75 +1,18 @@
-import { gunzipSync, gzipSync } from 'node:zlib';
-import { NO_HUNK_LABELS, fileUrl, hunkDigests, hunkKey, hunkUrl, indexHunks } from './diff.mjs';
+import { NO_HUNK_LABELS, fileUrl, hunkKey, hunkUrl, indexHunks } from './diff.mjs';
 import { escapeHtml } from './escape.mjs';
 import { linkPathsHtml, makePathLinker } from './paths.mjs';
 import { renderDiagramSvg } from './svg.mjs';
 
-export const MARKER_PREFIX = '<!-- pr-story:v1 ';
-export const DATA_PREFIX = '<!-- pr-story-data:';
 // total は本文のバイト数の上限。サーバーは 10MB まで受け付け 20MB を拒否する（実測）が、読みやすさと表示の重さを考えて 1MB に抑える
-// data は隠しデータ行（gzip + base64 後）のバイト数の上限。これを超えると最小形にする。
-// 大きい PR の完全形の story と hunk_digests が十分収まり、total の 1 割に留まる値にしている
-export const DEFAULT_LIMITS = { total: 1_000_000, hunkLines: 60, data: 100_000 };
-// 外部リンクには target を付けない。アーティファクトの描画枠では、target の付いたリンク（_blank / _top / _parent）は
-// 押しても移れず、素のリンクだけが移れる（実測）
+export const DEFAULT_LIMITS = { total: 1_000_000, hunkLines: 60 };
 
 // サイズの測り方はここに閉じ込める（UTF-8 のバイト数）
 export function measure(s) {
   return Buffer.byteLength(s, 'utf8');
 }
 
-export function markerLine(head, fp) {
-  return `${MARKER_PREFIX}head=${head} fingerprint=${fp} -->`;
-}
-
-export function parseMarker(body) {
-  const first = (body ?? '').split('\n', 1)[0].replace(/\r$/, '');
-  const m = first.match(/^<!-- pr-story:v1 head=([0-9a-f]+) fingerprint=([0-9a-f]+) -->/);
-  return m ? { head: m[1], fingerprint: m[2] } : null;
-}
-
-export function encodeStoryData(obj) {
-  return gzipSync(Buffer.from(JSON.stringify(obj), 'utf8')).toString('base64');
-}
-
-export function decodeStoryData(b64) {
-  return JSON.parse(gunzipSync(Buffer.from(b64, 'base64')).toString('utf8'));
-}
-
-export function dataLine(obj) {
-  return `${DATA_PREFIX}${encodeStoryData(obj)} -->`;
-}
-
-// 隠しデータは本文の末尾行からだけ取り出す（diff 本文中の同じ文字列は拾わない）
-export function extractStoryData(body) {
-  const lines = (body ?? '').replace(/\r/g, '').split('\n').map((l) => l.trimEnd());
-  while (lines.length && lines[lines.length - 1] === '') lines.pop();
-  const last = lines[lines.length - 1] ?? '';
-  const m = last.match(/^<!-- pr-story-data:([A-Za-z0-9+/=]+) -->$/);
-  if (!m) return null;
-  try {
-    return decodeStoryData(m[1]);
-  } catch {
-    return null;
-  }
-}
-
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-// 隠しデータを story と hunk_digests に分けて返す。データがなければ { story: null, digests: null }。
-// hunk_digests は比較にだけ使い（story の一部ではない）、形が違えば null。
-// キーは信頼できないアーティファクト本文由来なので、1 行の (path, N) の形で値が文字列のものだけを残す
-export function readStoryData(body) {
-  const data = extractStoryData(body);
-  if (!isPlainObject(data)) return { story: data, digests: null };
-  const { hunk_digests: raw, ...story } = data;
-  if (!isPlainObject(raw)) return { story, digests: null };
-  const digests = Object.fromEntries(Object.entries(raw).filter(([id, v]) => /^\([^\r\n]+, \d+\)$/.test(id) && typeof v === 'string'));
-  return { story, digests };
-}
-
+// 外部リンクには target を付けない。アーティファクトの描画枠では、target の付いたリンク（_blank / _top / _parent）は
+// 押しても移れず、素のリンクだけが移れる（実測）
 function externalLink(url, label) {
   return `<a href="${escapeHtml(url)}">${label}</a>`;
 }
@@ -341,11 +284,7 @@ table.diff tr.meta td { color: var(--muted); font-style: italic; }
 }
 `.trim();
 
-function minimalData(story) {
-  return { chapters: story.chapters.map(({ id, title, hunk_refs }) => ({ id, title, hunk_refs })) };
-}
-
-function build(prep, story, state, limits, { index, dataLines, linkPath, figures }) {
+function build(prep, story, linkOnly, limits, { index, linkPath, figures }) {
   // story.mjs の proseFields が走査する散文フィールドと、ここで prose / line（リンク化あり）を使う箇所は対応させる。
   // 片方を変えたらもう片方も変えること（見出し・用語・図は対象外）
   const line = (s) => proseLine(s, linkPath);
@@ -409,7 +348,7 @@ function build(prep, story, state, limits, { index, dataLines, linkPath, figures
     for (const r of c.hunk_refs) {
       const h = lookup(r);
       if (!h) continue;
-      inner.push(hunkSection(prep, h, state.linkOnly.has(hunkKey(h.file_path, h.old_start)) ? 'link' : 'embed', limits.hunkLines));
+      inner.push(hunkSection(prep, h, linkOnly.has(hunkKey(h.file_path, h.old_start)) ? 'link' : 'embed', limits.hunkLines));
     }
     if (inner.length === 0) inner.push('<p class="hunk-note">（hunk なし）</p>');
     const summary = `<span class="num">第${i + 1}章</span>${inlineText(c.title)} <span class="count">（${c.hunk_refs.length} hunk）</span>`;
@@ -439,7 +378,6 @@ function build(prep, story, state, limits, { index, dataLines, linkPath, figures
   }
 
   const doc = [
-    markerLine(prep.head, prep.fingerprint),
     '<!DOCTYPE html>',
     '<html lang="ja">',
     '<head>',
@@ -455,7 +393,6 @@ function build(prep, story, state, limits, { index, dataLines, linkPath, figures
     '</body>',
     '</html>',
   ];
-  if (state.data !== 'omitted') doc.push(dataLines[state.data]);
   return doc.join('\n') + '\n';
 }
 
@@ -470,17 +407,13 @@ export class RenderSizeError extends Error {
 // tree は { paths, truncated }。paths は head のツリーにあるファイルパスの一覧（PR 外のファイルを blob URL でリンクするのに使う）
 export function renderHtml(prep, story, limitsIn = {}, { tree = {} } = {}) {
   const limits = { ...DEFAULT_LIMITS, ...limitsIn };
-  const state = { linkOnly: new Set(), data: 'full' };
+  const linkOnly = new Set();
   const reductions = [];
 
   // 縮小で作り直しても変わらないもの（図を含む）は 1 回だけ計算する
   const index = indexHunks(prep.hunks);
-  // hunk_digests は次回の prep が hunk の新規・変更を見分けるのに使う
-  const hunk_digests = hunkDigests(prep.hunks);
-  const dataLines = { full: dataLine({ ...story, hunk_digests }), minimal: dataLine({ ...minimalData(story), hunk_digests }) };
   const fixed = {
     index,
-    dataLines,
     linkPath: makePathLinker(prep, tree),
     figures: {
       overview: diagramFigure(story.prologue.diagram, 'diagram-overview'),
@@ -491,14 +424,9 @@ export function renderHtml(prep, story, limitsIn = {}, { tree = {} } = {}) {
   let html;
   let size;
   const rebuild = () => {
-    html = build(prep, story, state, limits, fixed);
+    html = build(prep, story, linkOnly, limits, fixed);
     size = measure(html);
   };
-
-  if (measure(dataLines.full) > limits.data) {
-    state.data = 'minimal';
-    reductions.push('data_minimal');
-  }
 
   rebuild();
 
@@ -513,28 +441,21 @@ export function renderHtml(prep, story, limitsIn = {}, { tree = {} } = {}) {
     while (size > limits.total && i < embedded.length) {
       let over = size - limits.total;
       while (over > 0 && i < embedded.length) {
-        state.linkOnly.add(embedded[i].key);
+        linkOnly.add(embedded[i].key);
         over -= embedded[i].size;
         i++;
       }
       rebuild();
     }
-    if (state.linkOnly.size > 0) reductions.push('link_only');
-  }
-
-  if (size > limits.total && state.data !== 'omitted') {
-    state.data = 'omitted';
-    reductions.push('data_omitted');
-    rebuild();
+    if (linkOnly.size > 0) reductions.push('link_only');
   }
 
   const totalRefs = story.chapters.reduce((n, c) => n + c.hunk_refs.length, 0);
   const stats = {
     bytes: size,
     limit: limits.total,
-    embedded_hunks: totalRefs - state.linkOnly.size,
-    link_only_hunks: state.linkOnly.size,
-    data: state.data,
+    embedded_hunks: totalRefs - linkOnly.size,
+    link_only_hunks: linkOnly.size,
     reductions,
   };
   if (size > limits.total) {

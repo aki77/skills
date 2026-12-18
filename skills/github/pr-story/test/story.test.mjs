@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPrepText, classifyHunks, REASON_AUTO_FILLED, REASON_PREPLACED, truncateTitle, validateStory } from '../scripts/lib/story.mjs';
-import { hunkDigests } from '../scripts/lib/diff.mjs';
-import { dataLine, readStoryData } from '../scripts/lib/render.mjs';
+import { buildPrepText, REASON_AUTO_FILLED, REASON_PREPLACED, truncateTitle, validateStory } from '../scripts/lib/story.mjs';
 import { prepFrom, validStory } from './helpers.mjs';
 
 const codes = (res) => res.errors.map((e) => e.code);
@@ -147,51 +145,8 @@ test('prep.txt は見出しと本文を並べ、preplaced は ID だけ載せる
   assert.match(text, /--- \(app\/multi\.rb, 47\) \[modified\]\n@@ -47,7 \+47,7 @@ line 46\n line 47/);
   assert.match(text, /--- \(app\/new\.rb, 0\) \[added\]/);
   assert.match(text, /lib\/pure_new\.rb ← lib\/pure_old\.rb \[リネームのみ\]/);
-  // 前回と比べられないときは印・説明・削除の節を出さない
-  assert.match(text, /\n前回との比較: なし\n/);
-  assert.ok(!text.includes('[前回'));
-  assert.ok(!text.includes('=== REMOVED SINCE PREVIOUS ==='));
-});
-
-test('前回の hunk_digests と比べて変更・新規・削除・同じに分け、prep.txt に印を付ける', () => {
-  const prep = prepFrom('basic.diff');
-  const digests = hunkDigests(prep.hunks);
-  digests['(app/multi.rb, 2)'] = '000000000000';
-  delete digests['(app/new.rb, 0)'];
-  digests['(app/gone.rb, 3)'] = 'abcdefabcdef';
-  digests['(Gemfile.lock, 9)'] = 'abcdefabcdef';
-  digests['(x, 1)\n=== HUNKS ==='] = 'abcdefabcdef';
-  // 形の違うキーは readStoryData で落とされる
-  const cmp = classifyHunks(prep, readStoryData(dataLine({ chapters: [], hunk_digests: digests })).digests);
-  // ロックファイルの hunk は印も件数も対象外。削除は前回の全 ID から数える
-  assert.deepEqual(cmp.counts, { changed: 1, new: 1, removed: 2, unchanged: 5 });
-  assert.deepEqual(cmp.removed, ['(Gemfile.lock, 9)', '(app/gone.rb, 3)']);
-  const text = buildPrepText(prep, cmp);
-  assert.match(text, /\n前回との比較: 変更 1 \/ 新規 1 \/ 削除 2 \/ 同じ 5\n/);
-  assert.match(text, /=== HUNKS ===\n#.*\n# 見出しの \[前回から変更\]/);
-  assert.match(text, /\n--- \(app\/multi\.rb, 2\) \[modified\] \[前回から変更\]\n@@ -2,7/);
-  assert.match(text, /\n--- \(app\/new\.rb, 0\) \[added\] \[前回なし\]\n/);
-  assert.match(text, /\n--- \(app\/multi\.rb, 47\) \[modified\]\n/);
-  assert.match(text, /\n--- \(Gemfile\.lock, 1\) \[preplaced\]\n/);
-  assert.match(text, /=== REMOVED SINCE PREVIOUS ===\n#.*\n--- \(Gemfile\.lock, 9\)\n--- \(app\/gone\.rb, 3\)\n\n=== HUNKS ===/);
-  assert.equal(text.match(/^--- .*\[前回/gm).length, 2);
-  assert.equal(text.match(/=== HUNKS ===/g).length, 1, '形の違うキーは載せない');
-
-  // digests がない・形が違うときは比べない（推測しない）
-  assert.equal(classifyHunks(prep, undefined), null);
-  assert.equal(classifyHunks(prep, null), null);
-  assert.equal(readStoryData(dataLine({ chapters: [], hunk_digests: ['x'] })).digests, null);
-  assert.equal(readStoryData(dataLine({ chapters: [] })).digests, null);
-  assert.deepEqual(readStoryData(dataLine({ chapters: [], hunk_digests: { '(a, 1)': 1 } })).digests, {});
-  assert.deepEqual(readStoryData(dataLine(['x'])), { story: ['x'], digests: null });
-  assert.deepEqual(readStoryData('本文のみ'), { story: null, digests: null });
-  // 全部同じなら印も削除の節も出ない
-  const same = classifyHunks(prep, hunkDigests(prep.hunks));
-  assert.deepEqual(same.counts, { changed: 0, new: 0, removed: 0, unchanged: 7 });
-  const sameText = buildPrepText(prep, same);
-  assert.ok(!/^--- .*\[前回/m.test(sameText));
-  assert.ok(!sameText.includes('=== REMOVED SINCE PREVIOUS ==='));
-  assert.match(sameText, /\n# 見出しの \[前回から変更\]/);
+  assert.ok(!text.includes('前回'));
+  assert.ok(!text.includes('REMOVED'));
 });
 
 test('リンクにならないパスは unlinked_paths の警告にし、失敗にはしない', () => {
