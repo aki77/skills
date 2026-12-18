@@ -30,13 +30,11 @@ class ContentError extends Error {
 }
 
 const USAGE = `使い方:
-  node pr-story.mjs check [PR番号|PR URL]
   node pr-story.mjs prep [PR番号|PR URL]
   node pr-story.mjs validate --dir <作業ディレクトリ>
-  node pr-story.mjs render --dir <作業ディレクトリ>
-  node pr-story.mjs publish --dir <作業ディレクトリ>`;
+  node pr-story.mjs render --dir <作業ディレクトリ>`;
 
-const WORK_FILES = ['prep.json', 'prep.txt', 'tree.json', 'previous-story.json', 'story.json', 'story.validated.json', 'story.html'];
+const WORK_FILES = ['prep.json', 'prep.txt', 'tree.json', 'story.json', 'story.validated.json', 'story.html'];
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -98,7 +96,6 @@ export function buildPrep(pr, diffBuf, source) {
     base: d.baseRefOid,
     head: d.headRefOid,
     diff_source: source,
-    fingerprint: diffLib.fingerprint(index.hunks),
     commits: (d.commits ?? []).map((c) => ({ oid: c.oid, headline: c.messageHeadline ?? '', body: c.messageBody ?? '' })),
     hunks: index.hunks,
     preplaced: index.preplaced,
@@ -112,68 +109,26 @@ function loadPr(gh, spec) {
   return { pr, prep: buildPrep(pr, diff, source) };
 }
 
-function prRef(prep) {
-  return { host: prep.host, owner: prep.owner, repo: prep.repo, number: prep.number, url: prep.url };
-}
-
-// 自分の pr-story アーティファクト（なければ null）。本文は見つけた 1 件についてだけ取る
-function findArtifact(gh, pr) {
-  const artifact = githubLib.findStoryArtifact(gh.listArtifacts(pr), gh.currentUser(pr));
-  return artifact ? { ...artifact, body: gh.viewArtifactBody(pr, artifact.number) } : null;
-}
-
-function artifactUrlOf(pr, artifact) {
-  if (!artifact) return null;
-  return artifact.url || githubLib.artifactUrl(pr, artifact.number);
-}
-
-function cmdCheck(ctx, positionals) {
-  const { pr, prep } = loadPr(ctx.gh, positionals[0]);
-  const artifact = findArtifact(ctx.gh, pr);
-  let status = 'absent';
-  if (artifact) {
-    const marker = renderLib.parseMarker(artifact.body);
-    // head が違う版は Artifacts タブの既定の表示から外れるので、fingerprint が同じでも作り直す
-    const fresh = marker && marker.fingerprint === prep.fingerprint && artifact.commitOid === prep.head;
-    status = fresh ? 'fresh' : 'regenerate';
-  }
-  return { status, artifact_url: artifactUrlOf(pr, artifact), head: prep.head, fingerprint: prep.fingerprint };
-}
-
 function cmdPrep(ctx, positionals) {
   const { pr, prep } = loadPr(ctx.gh, positionals[0]);
   const dir = path.join(ctx.tmpdir, 'pr-story', `${pr.owner}-${pr.repo}-${pr.number}`);
   fs.mkdirSync(dir, { recursive: true });
   for (const f of WORK_FILES) removeIfExists(path.join(dir, f));
 
-  const artifact = findArtifact(ctx.gh, pr);
-  // hunk_digests は比較にだけ使い、Claude が編集する previous-story.json には残さない
-  const { story: previous, digests } = renderLib.readStoryData(artifact?.body);
-  const comparison = previous ? storyLib.classifyHunks(prep, digests) : null;
-
   fs.writeFileSync(path.join(dir, 'prep.json'), toJson(prep));
-  fs.writeFileSync(path.join(dir, 'prep.txt'), storyLib.buildPrepText(prep, comparison));
+  fs.writeFileSync(path.join(dir, 'prep.txt'), storyLib.buildPrepText(prep));
   fs.writeFileSync(path.join(dir, 'tree.json'), toJson(fetchTree(ctx.gh, pr, prep.head)));
-  let previousPath = null;
-  if (previous) {
-    previousPath = path.join(dir, 'previous-story.json');
-    fs.writeFileSync(previousPath, toJson(previous));
-  }
   return {
     dir,
     prep_txt: path.join(dir, 'prep.txt'),
-    previous_story: previousPath,
     story_json: path.join(dir, 'story.json'),
     pr_url: prep.url,
     head: prep.head,
-    fingerprint: prep.fingerprint,
     diff_source: prep.diff_source,
-    existing_artifact_url: artifactUrlOf(pr, artifact),
     counts: {
       hunks: prep.hunks.length,
       preplaced: prep.preplaced.length,
       files_without_hunks: prep.files_without_hunks.length,
-      previous: comparison ? comparison.counts : null,
     },
   };
 }
@@ -219,29 +174,6 @@ function cmdRender(ctx, values) {
   }
 }
 
-function cmdPublish(ctx, values) {
-  const dir = requireDir(values);
-  const htmlPath = path.join(dir, 'story.html');
-  if (!fs.existsSync(htmlPath)) throw new UsageError(`${htmlPath} がない。先に render を実行すること`);
-  const prep = readJson(path.join(dir, 'prep.json'));
-  if (!fs.readFileSync(htmlPath, 'utf8').startsWith(renderLib.MARKER_PREFIX)) {
-    throw new ContentError('story.html の先頭にマーカーがない。render で作り直すこと', { ok: false, error: 'invalid_html' });
-  }
-  const pr = prRef(prep);
-  const head = ctx.gh.currentHead(pr);
-  if (head !== prep.head) {
-    throw new ContentError(`prep の後に head が動いた（${prep.head.slice(0, 7)} → ${head.slice(0, 7)}）。prep からやり直すこと`, {
-      ok: false,
-      error: 'head_moved',
-      prep_head: prep.head,
-      current_head: head,
-    });
-  }
-  // 同名の自分のアーティファクトがあれば新しい版になる。成功でなければ CommandError（exit 3）
-  const res = ctx.gh.publishArtifact(pr, htmlPath, prep.head);
-  return { ok: true, action: res.status, artifact_url: res.url, artifact_number: res.number };
-}
-
 export async function run(argv, ctx = {}) {
   const stdout = ctx.stdout ?? ((s) => process.stdout.write(s));
   const stderr = ctx.stderr ?? ((s) => process.stderr.write(s));
@@ -256,15 +188,13 @@ export async function run(argv, ctx = {}) {
       throw new UsageError(e.message);
     }
     const { values, positionals } = parsed;
-    const takesPr = sub === 'check' || sub === 'prep';
+    const takesPr = sub === 'prep';
     if (takesPr && (values.dir !== undefined || positionals.length > 1)) throw new UsageError(`${sub} は PR を 1 つだけ受け取る`);
     if (!takesPr && positionals.length > 0) throw new UsageError(`${sub} は位置引数を受け取らない`);
     const handlers = {
-      check: () => cmdCheck(full, positionals),
       prep: () => cmdPrep(full, positionals),
       validate: () => cmdValidate(full, values),
       render: () => cmdRender(full, values),
-      publish: () => cmdPublish(full, values),
     };
     if (!handlers[sub]) throw new UsageError(sub ? `不明なサブコマンド: ${sub}` : 'サブコマンドを指定すること');
     emit(handlers[sub]());
