@@ -1,15 +1,15 @@
 ---
 name: pr-artifact-html
-description: GitHub の PR アーティファクト（embedded_html、`gh pr-artifact` で投稿する HTML）向けに、描画枠の制約に沿った自己完結の HTML を作る・直す・検査する。PR に添付するレポート、テスト結果のビューア、before/after の比較ページ、ダッシュボードなどを HTML で作る場面や、他のスキルやツールが生成した HTML を PR アーティファクトとして見られるように直す場面では必ず使う。素の script が動かない枠で JS を動かす方法（build）、外部リソース・fetch・ストレージが使えないこと、画像の data URI 化、投稿前の検査（check）を扱う。投稿そのものは gh-pr-artifact スキルに任せる。
+description: GitHub の PR / Issue のアーティファクト（embedded_html）向けに、描画枠の制約に沿った自己完結の HTML を作る・直す・検査する。PR や Issue に添付するレポート、テスト結果のビューア、before/after の比較ページ、ダッシュボードなどを HTML で作る場面や、他のスキルやツールが生成した HTML を PR / Issue のアーティファクトとして見られるように直す場面では必ず使う。素の script が動かない枠で JS を動かす方法（build）、外部リソース・fetch・ストレージが使えないこと、画像の data URI 化、投稿前の検査（check）を扱う。投稿そのものは扱わない。
 license: MIT
 allowed-tools: Bash(node ~/.claude/skills/pr-artifact-html/scripts/pr-artifact-html.mjs:*), Bash(node .claude/skills/pr-artifact-html/scripts/pr-artifact-html.mjs:*), Bash(node ./scripts/pr-artifact-html.mjs:*), Read, Write, Edit, Grep, Glob
 ---
 
 # PR Artifact HTML
 
-GitHub の PR アーティファクト（embedded_html）として表示する HTML を作る。普通の Web ページの感覚で書くと、スクリプトが動かない・画像が壊れる・リンクが押せない、といった形で静かに壊れる。このスキルは、その枠の制約に沿った 1 ファイルの HTML を作り、同梱のスクリプトで組み立てと検査をする。
+GitHub の PR / Issue のアーティファクト（embedded_html）として表示する HTML を作る。普通の Web ページの感覚で書くと、スクリプトが動かない・画像が壊れる・リンクが押せない、といった形で静かに壊れる。このスキルは、その枠の制約に沿った 1 ファイルの HTML を作り、同梱のスクリプトで組み立てと検査をする。
 
-投稿（`gh pr-artifact publish`）は扱わない。投稿は公式の `gh-pr-artifact` スキルに任せる。
+アーティファクトは PR と Issue のどちらにも付けられ、描画枠と制約はどちらも同じ。投稿（`gh pr-artifact publish` / `gh issue artifact create`）は扱わず、手順だけ末尾の「投稿」節にまとめる。
 
 ## 描画枠の仕組み
 
@@ -117,7 +117,14 @@ npx esbuild src/main.jsx --bundle --format=iife --minify '--define:process.env.N
 
 ## 投稿
 
-`gh-pr-artifact` スキルに任せる（例: `gh pr-artifact publish <PR> -R OWNER/REPO --name <name> --body-file out.html`）。閲覧者側でも Feature preview の有効化が要る。
+PR と Issue でコマンドが違う。`gh pr-artifact` は PR 専用の gh 拡張で、Issue には使えない。
+
+- PR: `gh-pr-artifact` スキルに任せる（例: `gh pr-artifact publish <PR> -R OWNER/REPO --name <name> --body-file out.html`）。
+- Issue: gh 本体の `gh issue artifact create` を使う（例: `gh issue artifact create <issue> -R OWNER/REPO --name <name> --body-file out.html`）。`.html` は embedded_html として保存される。gh 2.106 以上が要る。コマンドが無いときは `gh --version` で確かめ、gh を更新する。
+
+アーティファクト名に使えるのは英数字・スペース・`.`・`-`・`_` だけで、先頭と末尾は英数字にする。日本語や全角の記号を入れると 422 で失敗する。
+
+閲覧者側でも Feature preview の有効化が要る。
 
 ## 最後の報告
 
